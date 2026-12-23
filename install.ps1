@@ -71,27 +71,40 @@ if (Test-Path -LiteralPath $uninstaller) {
 $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 New-Item -ItemType Directory -Path $programs -Force | Out-Null
 $shell = New-Object -ComObject WScript.Shell
+
+# Sets the "Run as administrator" flag in a .lnk file (ShellLinkHeader LinkFlags bit 0x20).
+function Set-RunAsAdmin([string]$shortcutPath) {
+    $bytes = [System.IO.File]::ReadAllBytes($shortcutPath)
+    if ($bytes.Length -gt 0x16) {
+        $bytes[0x15] = [byte]($bytes[0x15] -bor 0x20)
+        [System.IO.File]::WriteAllBytes($shortcutPath, $bytes)
+    }
+}
+
 $shortcutNames = @('Command Prompt (Kids)', 'cmdk', 'console', 'terminal')
 foreach ($name in $shortcutNames) {
     $shortcutPath = Join-Path $programs ($name + '.lnk')
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = $targetExe
     $shortcut.WorkingDirectory = $env:USERPROFILE
-    $shortcut.Description = 'Command Prompt (Kids) - type cmd commands in plain English'
+    $shortcut.Description = 'Command Prompt (Kids) - type cmd commands in plain English (runs as administrator)'
     $shortcut.IconLocation = (Join-Path $env:SystemRoot 'System32\cmd.exe') + ',0'
     $shortcut.Save()
+    Set-RunAsAdmin $shortcutPath
 }
-Write-Host 'Start Menu shortcuts created: Command Prompt (Kids), cmdk, console, terminal'
+Write-Host 'Start Menu shortcuts created (Run as administrator): Command Prompt (Kids), cmdk, console, terminal'
 
 if (-not $NoDesktopShortcut) {
     $desktop = [Environment]::GetFolderPath('Desktop')
     if ($desktop -and (Test-Path -LiteralPath $desktop)) {
-        $shortcut = $shell.CreateShortcut((Join-Path $desktop 'Command Prompt (Kids).lnk'))
+        $desktopLnk = Join-Path $desktop 'Command Prompt (Kids).lnk'
+        $shortcut = $shell.CreateShortcut($desktopLnk)
         $shortcut.TargetPath = $targetExe
         $shortcut.WorkingDirectory = $env:USERPROFILE
-        $shortcut.Description = 'Command Prompt (Kids) - type cmd commands in plain English'
+        $shortcut.Description = 'Command Prompt (Kids) - type cmd commands in plain English (runs as administrator)'
         $shortcut.IconLocation = (Join-Path $env:SystemRoot 'System32\cmd.exe') + ',0'
         $shortcut.Save()
+        Set-RunAsAdmin $desktopLnk
     }
 }
 
