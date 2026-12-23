@@ -51,6 +51,13 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath $src -Destination (Join-Path $stage $file) -Force
 }
 
+# The README in the zip shows the demo GIF, so ship it next to the README too.
+$demo = Join-Path $root 'docs\demo.gif'
+if (Test-Path -LiteralPath $demo -PathType Leaf) {
+    New-Item -ItemType Directory -Path (Join-Path $stage 'docs') -Force | Out-Null
+    Copy-Item -LiteralPath $demo -Destination (Join-Path $stage 'docs\demo.gif') -Force
+}
+
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $sums = Join-Path $dist 'SHA256SUMS.txt'

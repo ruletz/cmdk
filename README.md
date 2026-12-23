@@ -4,6 +4,8 @@
 
 Written from scratch in [Blood](https://blood-lang.org) (0.0.19, Windows x86-64). Source and releases: <https://github.com/ruletz/cmdk>.
 
+![Command Prompt (Kids) demo: an instant "list files", an AI-translated search for the largest files, a y/n confirmation that deletes temp files, and a blocked format command](docs/demo.gif)
+
 ```
 C:\Users\me\Downloads> show me the 5 largest files here
 [ai 814ms] dir /a-d /o-s /b | findstr /n "^" | findstr "^[1-5]:"

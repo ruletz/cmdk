@@ -2,6 +2,8 @@
 
 The first release of **Command Prompt (Kids)** — a natural-language Windows command prompt written in [Blood](https://blood-lang.org).
 
+![Command Prompt (Kids) demo](https://github.com/ruletz/cmdk/releases/download/v0.1.0/demo.gif)
+
 ## Highlights
 
 - **Plain English → real `cmd.exe`**: a free model translates intent to one JSON action (`run`, `ask`, `reply`, `none`); the app runs the command and shows the real output.
