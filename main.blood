@@ -384,12 +384,11 @@ fn print_config(st: AppState) needs { std.sys.Stdio, std.sys.Env } fails { std.s
     sayln(config_text(st))?
 }
 
-fn banner_text(st: AppState) -> str {
+fn banner_text() -> str {
+    // Same language as cmd.exe's own header, but custom for Command Prompt (Kids).
     let lines: Vec<str> = [
-        "Command Prompt (Kids) ${APP_VERSION} - talk to cmd.exe in plain English.",
-        "AI: ${config_summary(st.cfg)}",
-        "Type a request like 'show me the biggest files here', or any cmd command like dir.",
-        "/help for cmdk commands, /settings for models and keys, exit to quit.",
+        "Command Prompt (Kids) [Version ${APP_VERSION}]",
+        "(c) 2026 ruletz. All rights reserved.",
     ]
     std.text.join(lines, "\n")
 }
@@ -1350,7 +1349,7 @@ fn run_app() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.
         title.stderr = std.sys.Stream.Inherit
         let _ = try std.sys.Process.run_status(title)
         if !st.no_banner {
-            sayln(banner_text(st))?
+            sayln(banner_text())?
             sayln("")?
         }
     }

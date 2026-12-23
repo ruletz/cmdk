@@ -7,6 +7,9 @@ Written from scratch in [Blood](https://blood-lang.org) (0.0.19, Windows x86-64)
 ![Command Prompt (Kids) running in a real default-size cmd.exe window: an instant "list files", an AI-translated search for the largest files, a y/n question, and the real cmd output](docs/demo.gif)
 
 ```
+Command Prompt (Kids) [Version 0.1.0]
+(c) 2026 ruletz. All rights reserved.
+
 C:\Users\me\Downloads> show me the 5 largest files here
 1:movie.mkv
 2:game-setup.exe
