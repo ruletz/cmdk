@@ -33,7 +33,7 @@ if ($desktop) {
 }
 
 # App Paths.
-foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe')) {
+foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe')) {
     Remove-Item -Path ('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $exeName) -Recurse -Force
 }
 
@@ -45,7 +45,7 @@ if ($userPath) {
 }
 
 # Installed files.
-foreach ($file in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe', 'uninstall.ps1')) {
+foreach ($file in @('cmdk.exe', 'console.exe', 'terminal.exe', 'uninstall.ps1')) {
     Remove-Item -LiteralPath (Join-Path $InstallDir $file) -Force
 }
 if (Test-Path -LiteralPath $InstallDir) {

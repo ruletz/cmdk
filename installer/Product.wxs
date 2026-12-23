@@ -1,0 +1,82 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Command Prompt (Kids)"
+           Manufacturer="Command Prompt (Kids)"
+           Version="0.1.0"
+           UpgradeCode="8f3c2c9e-4b1a-4f6e-9c2d-7a5b1e6d4c01"
+           Scope="perMachine"
+           Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Command Prompt (Kids) is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="cmdIcon" SourceFile="C:\Windows\System32\cmd.exe" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Command Prompt (Kids)">
+        <Component Id="MainExe" Guid="*">
+          <File Id="cmdkExe" Source="cmdk.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="ConsoleExe" Guid="*">
+          <File Id="consoleExe" Source="cmdk.exe" Name="console.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="TerminalExe" Guid="*">
+          <File Id="terminalExe" Source="cmdk.exe" Name="terminal.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="PostInstall" Guid="*">
+          <File Id="postinstallPs1" Source="installer\postinstall.ps1" Name="postinstall.ps1" KeyPath="yes" />
+        </Component>
+        <Component Id="AppPaths" Guid="*">
+          <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\cmdk.exe">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]cmdk.exe" KeyPath="yes" />
+            <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+          </RegistryKey>
+          <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\console.exe">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]console.exe" />
+            <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+          </RegistryKey>
+          <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\terminal.exe">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]terminal.exe" />
+            <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+          </RegistryKey>
+        </Component>
+        <Component Id="Marker" Guid="*">
+          <RegistryValue Root="HKLM" Key="Software\Command Prompt (Kids)" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Command Prompt (Kids)">
+        <Component Id="StartMenuShortcuts" Guid="*">
+          <Shortcut Id="scCmd" Name="cmd" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+          <Shortcut Id="scCmdk" Name="cmdk" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+          <Shortcut Id="scConsole" Name="console" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+          <Shortcut Id="scTerminal" Name="terminal" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+          <Shortcut Id="scApp" Name="Command Prompt (Kids)" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+          <RegistryValue Root="HKLM" Key="Software\Command Prompt (Kids)" Name="StartMenuShortcuts" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="scDesktop" Name="Command Prompt (Kids)" Description="Command Prompt (Kids) - runs as administrator" Target="[INSTALLFOLDER]cmdk.exe" WorkingDirectory="INSTALLFOLDER" Icon="cmdIcon" />
+        <RegistryValue Root="HKLM" Key="Software\Command Prompt (Kids)" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Command Prompt (Kids)" Level="1">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="ConsoleExe" />
+      <ComponentRef Id="TerminalExe" />
+      <ComponentRef Id="AppPaths" />
+      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="PostInstall" />
+      <ComponentRef Id="Marker" />
+    </Feature>
+
+    <CustomAction Id="PatchShortcuts" ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]postinstall.ps1&quot;" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="PatchShortcuts" After="InstallFiles" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

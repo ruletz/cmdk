@@ -51,7 +51,7 @@ Copy-Item -LiteralPath $ExePath -Destination $targetExe -Force
 
 # console.exe and terminal.exe are hard links (or copies) of the same binary, so Win+R
 # and Windows Search both understand those names.
-foreach ($alias in @('console', 'terminal', 'cmd')) {
+foreach ($alias in @('console', 'terminal')) {
     $dest = Join-Path $InstallDir ($alias + '.exe')
     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
     try {
@@ -109,7 +109,7 @@ if (-not $NoDesktopShortcut) {
 }
 
 # Per-user App Paths make Win+R and the Start menu understand cmdk, console and terminal.
-foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe')) {
+foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe')) {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $exeName
     New-Item -Path $key -Force | Out-Null
     Set-ItemProperty -Path $key -Name '(default)' -Value (Join-Path $InstallDir $exeName)
@@ -134,6 +134,6 @@ if (-not $NoPathUpdate) {
 Write-Host ''
 Write-Host 'Command Prompt (Kids) is installed.'
 Write-Host '  Search Windows for: cmdk, cmd, console, terminal or Command Prompt (Kids)'
-Write-Host '  Or press Win+R and type: cmdk   (also: cmd, console, terminal)'
+Write-Host '  Or press Win+R and type: cmdk   (also: console, terminal; cmd is Windows Search only)'
 Write-Host '  First launch in a terminal shows a short setup (free keyless model is the default).'
 Write-Host '  Config is stored in %APPDATA%\cmdkids\config.json; API keys are only sent to the endpoint you choose.'

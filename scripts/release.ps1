@@ -76,7 +76,8 @@ try {
     $release = Invoke-RestMethod -Method Post -Headers $headers -Uri ($api + '/releases') -ContentType 'application/json' -Body $body
 }
 
-foreach ($asset in @($zip, $sums)) {
+$msi = Join-Path $root ("dist\cmdkids-$Version-x64.msi")
+foreach ($asset in @($zip, $msi, $sums)) {
     $assetName = Split-Path -Leaf $asset
     $uploadUrl = ($release.upload_url -replace '\{\?name,label\}', '') + '?name=' + [uri]::EscapeDataString($assetName)
     Write-Host "Uploading $assetName"

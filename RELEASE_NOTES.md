@@ -1,37 +1,29 @@
 # Command Prompt (Kids) v0.1.0
 
-The first release of **Command Prompt (Kids)** — a natural-language Windows command prompt written in [Blood](https://blood-lang.org).
+A natural-language Windows command prompt written in [Blood](https://blood-lang.org).
 
 ![Command Prompt (Kids) demo](https://github.com/ruletz/cmdk/releases/download/v0.1.0/demo.gif)
 
 ## Highlights
 
-- **Plain English → real `cmd.exe`**: a free model translates intent to one JSON action (`run`, `ask`, `reply`, `none`); the app runs the command and shows the real output.
-- **Fast where it matters**: literal `cmd` commands, `ls`/`pwd`/`cat`-style aliases, and common instant intents (`list files`, `show my ip`, `open notepad`, `go to desktop`, `make a folder called …`, disk space, date/time, …) skip the network entirely. Repeated safe translations are cached for the session.
-- **Simple questions until confident**: short `y/n` or few-word choices. A yes/no question with a proposed command is resolved locally: `y` runs immediately and `n` cancels immediately.
-- **Real `cmd` output goes back to the model**: follow-ups like "what did that error mean?" use the actual exit code and output of the previous command.
-- **Free out of the box**: keyless Pollinations `openai-fast` preset and fast OpenRouter `openrouter/free` preset (uses `OPENROUTER_API_KEY` automatically).
-- **Models and keys in settings**: `/settings`, `/model`, `/key`, `/provider`, `/endpoint`; optional setup wizard on first run.
-- **Model-driven endpoint auto-config**: `/auto <url>` or Setup option 3 lists `/models`, asks a model to pick and translate the config, restricts OpenRouter to free models, and verifies the pick with a live request (skipping tool-only or broken models).
-- **Windows Search aliases**: installs Start Menu shortcuts and App Paths for `cmdk`, `console`, `terminal`, and `Command Prompt (Kids)`, plus `console.exe`/`terminal.exe` hard links.
-- **Safety for kids**: hard blocks for formatting drives, deleting Windows, disabling security, download-and-execute, credential theft, admin-account changes and fork bombs; deterministic confirmations for deleting files, killing programs, shutdown, registry/service/network/power/scheduled-task changes, arbitrary PowerShell, and more.
+- **Plain English to real `cmd.exe`**: a free AI turns intent into real cmd commands; literal commands, aliases and common intents skip the AI entirely.
+- **Works immediately**: keyless Pollinations `openai-fast` by default, or `openrouter/free` automatically when `OPENROUTER_API_KEY` is set and no config exists. No setup runs inside the app.
+- **Models and keys in `/settings`**: `/model`, `/key`, `/provider`, `/endpoint`, and `/auto <url>` to let a model inspect an endpoint's `/models`, translate the config and verify it with a live request.
+- **Asks, never refuses**: high-impact commands ask a plain inline `y/n` question (for example `Delete all .tmp files in this folder? y/n`). Set `"confirm_risky": false` to skip questions.
+- **Real output**: the exit code, directory and output of every command are fed back to the model for follow-ups.
+- **Looks like cmd**: real default-size `cmd.exe` window, black chrome, custom header (`Command Prompt (Kids) [Version 0.1.0]` / `(c) 2026 ruletz. All rights reserved.`), and no extra status markers unless `/verbose on`.
+- **MSI installer**: installs the app, shortcuts, aliases and App Paths. Start Menu shortcuts for `cmd`, `cmdk`, `console`, `terminal` and `Command Prompt (Kids)` use the cmd.exe icon and have **Run as administrator** enabled. `cmd` is a Windows Search name only; `cmdk`, `console` and `terminal` also work from Win+R.
 
 ## Install
 
-1. Download `cmdkids-0.1.0-windows-x86_64.zip` and extract it.
-2. Run `pwsh -File .\install.ps1` (no admin rights needed).
-3. Search Windows for **`cmdk`**, **`console`**, or **`terminal`**, or press `Win+R` and type one of them.
+1. Download `cmdkids-0.1.0-x64.msi` and run it.
+2. Search Windows for `cmd`, `cmdk`, `console`, `terminal` or `Command Prompt (Kids)`.
+3. Unattended: `msiexec /i cmdkids-0.1.0-x64.msi /qn`.
 
-Requirements: 64-bit Windows 10/11; `curl.exe` (ships with Windows 10 1803+ / Windows 11) for HTTPS.
+A per-user zip (`install.ps1`) is included as a fallback. Requirements: 64-bit Windows 10/11 and `curl.exe`.
 
 ## Notes
 
-- Built with Blood 0.0.19 on Windows x86-64. Source is in the repository; run `scripts\build.ps1` to rebuild, `blood test` plus `tests\smoke.ps1` to test.
+- Built with Blood 0.0.19 on Windows x86-64. Rebuild with `scripts\build.ps1`; test with `blood test` and `tests\smoke.ps1`.
 - Interactive commands that wait for typing are not supported. Direct `cd` persists; `set` and compound `cd` do not.
-- Free endpoints can be slow or rate-limited; the local fast paths and cache exist for that reason.
-- API keys saved through setup/settings are stored in `%APPDATA%\cmdkids\config.json`; prefer `OPENROUTER_API_KEY` if you do not want a key on disk.
-- The risk classifier is a safety layer, not a sandbox; review the command shown before confirming.
-
-SHA-256 checksums are attached as `SHA256SUMS.txt`.
-
-**Full changelog:** initial release.
+- API keys saved through `/settings` are stored in `%APPDATA%\cmdkids\config.json`; prefer `OPENROUTER_API_KEY` if you do not want a key on disk.

@@ -31,13 +31,11 @@ pub struct AppState {
     interactive: bool,
     one_shot: bool,
     verbose: bool,
-    force_setup: bool,
     open_settings: bool,
     show_help: bool,
     show_version: bool,
     unknown_arg: str,
     cli_command: str,
-    no_setup: bool,
     no_banner: bool,
     last_exit: i32,
 }
@@ -198,14 +196,12 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
     let base_ov: str = ""
     let key_ov: str = ""
     let prov_ov: str = ""
-    let force_setup: bool = false
     let open_settings: bool = false
     let show_help: bool = false
     let show_version: bool = false
     let unknown: str = ""
     let cli_cmd: str = ""
     let one_shot: bool = false
-    let no_setup: bool = false
     let no_banner: bool = false
     let verbose_flag: bool = false
 
@@ -250,11 +246,9 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
             if ai + 1u64 < argc { prov_ov = std.sys.Env.arg(ai + 1u64) ?? ""; ai = ai + 2u64 } else { unknown = "missing name after --provider"; ai = ai + 1u64 }
             continue
         }
-        if a == "--setup" || a == "/setup" { force_setup = true; ai = ai + 1u64; continue }
         if a == "--settings" || a == "/settings" { open_settings = true; ai = ai + 1u64; continue }
         if a == "--version" || a == "-v" || a == "/version" { show_version = true; ai = ai + 1u64; continue }
         if a == "--help" || a == "-h" || a == "/?" || a == "/help" { show_help = true; ai = ai + 1u64; continue }
-        if a == "--no-setup" || a == "--yes" || a == "-y" { no_setup = true; ai = ai + 1u64; continue }
         if a == "--no-banner" || a == "--quiet" || a == "-q" { no_banner = true; ai = ai + 1u64; continue }
         if a == "--verbose" { verbose_flag = true; ai = ai + 1u64; continue }
         unknown = "unknown option '${a}' (try cmdk --help)"
@@ -264,6 +258,17 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
     let loaded: Option<Config> = load_config(cfg_path)
     let had_file: bool = loaded is .Some(_)
     let cfg: Config = loaded ?? default_config()
+    // No config file yet: use OpenRouter automatically when its free key is in the environment,
+    // otherwise stay on the keyless Pollinations default.
+    if !had_file && model_ov.len == 0u64 && prov_ov.len == 0u64 && base_ov.len == 0u64 {
+        let envk: str = std.sys.Env.var("OPENROUTER_API_KEY") ?? ""
+        if envk.trim().len > 0u64 {
+            cfg.provider = Provider.OpenRouter
+            cfg.api_base = OPENROUTER_BASE.clone()
+            cfg.model = OPENROUTER_MODEL.clone()
+            cfg.key_env = "OPENROUTER_API_KEY".clone()
+        }
+    }
 
     if prov_ov.len > 0u64 {
         let p: Provider = provider_from_name(prov_ov)
@@ -295,8 +300,7 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
     if model_ov.len > 0u64 { cfg.model = model_ov.trim().clone() }
     if key_ov.len > 0u64 { cfg.api_key = key_ov.trim().clone() }
     if verbose_flag { cfg.verbose = true }
-    let cli_setup: bool = model_ov.len > 0u64 || base_ov.len > 0u64 || key_ov.len > 0u64 || prov_ov.len > 0u64
-    cfg.setup_done = (had_file && cfg.setup_done) || cli_setup || no_setup
+    cfg.setup_done = true
     let vv: bool = cfg.verbose
 
     let force_tty: bool = match std.sys.Env.var("CMDKIDS_FORCE_INTERACTIVE") {
@@ -315,13 +319,11 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
         interactive,
         one_shot,
         verbose: vv,
-        force_setup,
         open_settings,
         show_help,
         show_version,
         unknown_arg: unknown,
         cli_command: cli_cmd,
-        no_setup,
         no_banner,
         last_exit: 0i32,
     }
@@ -408,7 +410,6 @@ fn help_text() -> str {
         "cmdk commands:",
         "  /help                     this help",
         "  /settings                 change model, key, endpoint, timeout and safety",
-        "  /setup                    run the setup helper again",
         "  /model [id]               show or set the model id",
         "  /key [key|clear]          show, set or clear the saved API key",
         "  /provider [pollinations|openrouter|custom|off]  switch provider preset",
@@ -426,8 +427,7 @@ fn help_text() -> str {
         "Command line:",
         "  cmdk                      start interactive mode",
         "  cmdk /c \"list files\"      one-shot: print only the command output",
-        "  cmdk --setup              setup on first run (also runs automatically in a terminal)",
-        "  cmdk --no-banner          skip the startup banner so cmd.exe's own header stays at the top",
+        "  cmdk --no-banner          skip the startup header",
         "  cmdk --config PATH        use a different config file (or set CMDKIDS_CONFIG)",
         "  cmdk --model ID --api-base URL --api-key KEY --provider NAME   temporary overrides",
         "",
@@ -536,7 +536,7 @@ fn process_input(mut st: AppState, input: str, one_shot: bool) needs { std.sys.S
         return
     }
     let low: str = std.text.lower(raw)
-    if raw.starts_with("/") || low == "help" || low == "?" || low == "settings" || low == "setup" || low == "exit" || low == "quit" || low == ":q" {
+    if raw.starts_with("/") || low == "help" || low == "?" || low == "settings" || low == "exit" || low == "quit" || low == ":q" {
         let want_exit: bool = exec_app_command(mut st, raw, low)?
         if want_exit { st.last_exit = 0i32 }
         return
@@ -554,10 +554,6 @@ fn exec_app_command(mut st: AppState, raw: str, low: str) -> bool needs { std.sy
     }
     if low == "settings" || low == "/settings" {
         settings_menu(mut st)?
-        return false
-    }
-    if low == "setup" || low == "/setup" {
-        setup_wizard(mut st, false)?
         return false
     }
     if low == "/config" {
@@ -772,113 +768,6 @@ fn auto_detect_flow(mut st: AppState, url: str, key: str) needs { std.sys.Stdio,
         }
     } else {
         sayln("Not saved.")?
-    }
-}
-
-fn setup_wizard(mut st: AppState, first_run: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
-    sayln("")?
-    let mode_name: str = if first_run { "first-time setup".clone() } else { "setup".clone() }
-    sayln("Command Prompt (Kids) - ${mode_name}")?
-    sayln("Choose how cmdk should understand plain English:")?
-    sayln("  [1] Free & keyless  - Pollinations openai-fast. No account, works right away (a few seconds per request).")?
-    sayln("  [2] OpenRouter free - openrouter/free. Needs a free API key, or OPENROUTER_API_KEY in your environment (fast).")?
-    sayln("  [3] Auto-configure  - give any OpenAI-compatible endpoint URL and optional key; a model reads /models and picks the config.")?
-    sayln("  [4] Raw commands only - no AI. Use cmd commands and instant intents only.")?
-    sayln("  [5] Keep current settings")?
-    let env_key: str = std.sys.Env.var("OPENROUTER_API_KEY") ?? ""
-    if env_key.trim().len > 0u64 { sayln("  (OPENROUTER_API_KEY is set in your environment.)")? }
-    let def: str = if first_run { "1" } else { "5" }
-    let choice_opt: Option<str> = ask_line(mut st.reader, "Choice [${def}]: ")
-    let .Some(ch_raw) = choice_opt else { return }
-    let ch: str = normalize_input(ch_raw)
-    let choice: str = if ch.len == 0u64 { def.clone() } else { ch }
-    let saved: bool = false
-    if choice == "1" {
-        apply_provider(mut st, Provider.Pollinations)
-        saved = persist_cfg(st)
-        if saved { sayln("Using the keyless free model: ${st.cfg.model}.")? }
-    } else if choice == "2" {
-        sayln("OpenRouter needs a free API key from https://openrouter.ai/keys.")?
-        let hint: str = if env_key.trim().len > 0u64 { "API key (press Enter to use OPENROUTER_API_KEY, or paste another): " } else { "API key (paste it, or press Enter to skip for now): " }
-        let typed: str = ask_secret(mut st.reader, hint) ?? ""
-        let key_use: str = if typed.trim().len > 0u64 { typed.trim().clone() } else { "".clone() }
-        let m_opt: Option<str> = ask_line(mut st.reader, "Model [${OPENROUTER_MODEL}]: ")
-        let m_raw: str = m_opt ?? ""
-        let model_use: str = if m_raw.trim().len > 0u64 { m_raw.trim().clone() } else { OPENROUTER_MODEL.clone() }
-        let c: Config = openrouter_config(key_use, model_use)
-        st.cfg.provider = c.provider
-        st.cfg.api_base = c.api_base
-        st.cfg.model = c.model
-        st.cfg.api_key = c.api_key
-        st.cfg.key_env = c.key_env
-        st.cfg.setup_done = true
-        saved = persist_cfg(st)
-        if saved {
-            if st.cfg.api_key.len == 0u64 && env_key.trim().len == 0u64 {
-                sayln("Saved, but there is no key yet. Add one with /key <key> or set OPENROUTER_API_KEY.")?
-            } else {
-                sayln("Using OpenRouter model: ${st.cfg.model}.")?
-            }
-        }
-    } else if choice == "3" {
-        let u_opt: Option<str> = ask_line(mut st.reader, "Endpoint URL (for example https://api.example.com/v1): ")
-        let u_raw: str = u_opt ?? ""
-        let url: str = u_raw.trim().clone()
-        if url.len == 0u64 {
-            sayln("No URL given. Keeping the current settings.")?
-        } else {
-            let k_opt: Option<str> = ask_secret(mut st.reader, "API key (optional, Enter for none): ")
-            let key: str = (k_opt ?? "").trim().clone()
-            sayln("Searching ${url} ...")?
-            let d: DiscoverResult = discover_endpoint(url, key, st.cfg)
-            if !d.ok {
-                sayln("Auto-detect failed: ${d.error}")?
-                let fb: bool = confirm_yes("Use the free keyless model instead? [Y/n]: ", mut st, true)
-                if fb {
-                    apply_provider(mut st, Provider.Pollinations)
-                    saved = persist_cfg(st)
-                    if saved { sayln("Using the keyless free model: ${st.cfg.model}.")? }
-                }
-            } else {
-                sayln("The selector model translated the endpoint into this config:")?
-                sayln("  Provider: ${provider_label(d.provider)}")?
-                sayln("  API base: ${d.api_base}")?
-                sayln("  Model:    ${d.model}")?
-                sayln("  Why:      ${d.reason}")?
-                let use_it: bool = confirm_yes("Save this configuration? [Y/n]: ", mut st, true)
-                if use_it {
-                    apply_discovery(mut st, move d, key)
-                    saved = persist_cfg(st)
-                    if saved { sayln("Saved. AI: ${config_summary(st.cfg)}")? }
-                } else {
-                    sayln("Not saved. Keeping the current settings.")?
-                }
-            }
-        }
-    } else if choice == "4" {
-        apply_provider(mut st, Provider.NoneSet)
-        saved = persist_cfg(st)
-        if saved { sayln("AI is off. cmd commands and instant intents still work; /setup turns AI back on.")? }
-    } else if choice == "5" {
-        sayln("Keeping current settings.")?
-    } else {
-        sayln("Unknown choice '${choice}'. Keeping current settings.")?
-    }
-
-    if saved && !(st.cfg.provider is Provider.NoneSet) {
-        let test_it: bool = confirm_yes("Test the AI connection now? [Y/n]: ", mut st, true)
-        if test_it {
-            let msgs: Vec<ChatMsg> = [ChatMsg { role: "user".clone(), content: "Reply with the single word OK.".clone() }]
-            let probe: RawCall = call_chat(st.cfg, msgs, 16u64)
-            if probe.ok {
-                sayln("Connection OK in ${probe.elapsed_ms} ms.")?
-            } else if st.cfg.provider is Provider.OpenRouter && (effective_key(st.cfg)).len() == 0u64 {
-                sayln("Not tested: no API key yet. Add one with /key <key> or set OPENROUTER_API_KEY.")?
-            } else {
-                sayln("Test failed: ${probe.error}")?
-                sayln("You can change models or endpoints in /settings.")?
-            }
-        }
     }
 }
 
@@ -1114,7 +1003,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
     if st.cfg.provider is Provider.NoneSet {
         if st.interactive && !st.one_shot && st.verbose { sayln("off: ${raw}")? }
         sayln("AI is off, so I can only run cmd commands and instant intents (for example: dir, list files, open notepad, show my ip).")?
-        sayln("Turn AI on with /setup or /provider pollinations.")?
+        sayln("Turn AI on with /provider pollinations.")?
         st.last_exit = 1i32
         return
     }
@@ -1316,26 +1205,6 @@ fn run_app() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.
         let code: i32 = st.last_exit
         if code < 0i32 { return 1u8 }
         return (code & 255i32).to_u8()
-    }
-
-    // Non-interactive stdin (pipes) with no usable config: use a sensible default without prompting.
-    let env_key: str = std.sys.Env.var("OPENROUTER_API_KEY") ?? ""
-    if !st.cfg.setup_done && !st.interactive {
-        if env_key.trim().len > 0u64 && !st.no_setup {
-            apply_provider(mut st, Provider.OpenRouter)
-        } else if !st.no_setup {
-            apply_provider(mut st, Provider.Pollinations)
-        } else {
-            apply_provider(mut st, Provider.NoneSet)
-        }
-        st.cfg.setup_done = true
-    }
-
-    if st.interactive && !st.no_setup && (st.force_setup || !st.cfg.setup_done) {
-        let first: bool = !st.cfg.setup_done
-        setup_wizard(mut st, first)?
-        st.cfg.setup_done = true
-        let _ = persist_cfg(st)
     }
 
     if st.open_settings {

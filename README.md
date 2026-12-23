@@ -33,52 +33,28 @@ C:\Users\me\Downloads> ls
   - Repeated safe requests are served from a per-session translation cache.
   - AI requests are small (`temperature: 0`, low `max_tokens`, concise history, no reasoning tokens for free OpenRouter models, throughput-sorted OpenRouter routing) and retry once on transient network/429/5xx errors.
   - Typical timings on a normal connection: raw/instant commands ~40–100 ms; AI translations ~0.7–2.5 s when the free endpoint is healthy. Slow free endpoints are the reason the local fast paths exist.
-- **Free model out of the box.** Setup offers a keyless free model (Pollinations `openai-fast`). If you have a free OpenRouter key, `openrouter/free` is much faster and is one Enter away. `OPENROUTER_API_KEY` in your environment is used automatically when no key is saved.
-- **Other models in settings.** `/settings` lets you change provider, model id, API key, endpoint, timeout, fast-path mode, safety confirmations and verbosity. `/model`, `/key`, `/provider`, `/endpoint` also work as one-liners.
-- **Model-driven endpoint auto-config.** `/auto <url>` (or Setup option 3, or Settings option 4) fetches the endpoint's `/models`, has a free selector model choose the right model, translates the endpoint into config values, then **tests the chosen model with a tiny live request** and falls through to the next candidate if it is tool-only, rate-limited or broken. On OpenRouter only free models are considered.
-- **Windows Search aliases with admin.** The installer creates Start Menu shortcuts and App Paths for **`cmdk`**, **`cmd`**, **`console`**, **`terminal`** and **Command Prompt (Kids)**, plus `console.exe`, `terminal.exe` and `cmd.exe` hard links. The shortcuts use the cmd.exe logo and have **Run as administrator** enabled, so launching any of those names from Windows Search opens an elevated Command Prompt (Kids) after the UAC prompt. `Win+R` and typing `cmdk`, `cmd`, `console` or `terminal` also work.
-- **Kid-safe by default.**
-  - Hard blocks that no "yes" can override: formatting/partitioning drives, deleting Windows or a whole drive recursively, disabling Defender/security services, registry hacks on `HKLM`, download-and-execute (encoded PowerShell, `curl … | cmd`, `mshta http`, …), credential theft, changing admin accounts, fork bombs.
-  - Confirmation prompts for deleting files, killing programs, shutting down, changing the registry/services/scheduled tasks/network/power settings, running arbitrary PowerShell, long system scans, and similar.
-  - Confirmation is deterministic and separate from the AI, so a confused or prompt-injected model cannot skip it. Command output is clearly marked as untrusted data in the model's instructions.
-  - `set` in a command is not persisted, compound `cd` is not persisted, and interactive commands that wait for typing are not supported.
+- **Works immediately, no setup wizard.** The default is the keyless Pollinations `openai-fast` model. If no config exists and `OPENROUTER_API_KEY` is set in the environment, `openrouter/free` is used automatically. Installation and setup are handled by the MSI, not by the app.
+- **Other models in `/settings`.** Change provider, model id, API key, endpoint, timeout, fast-path mode, confirmations and verbosity. `/model`, `/key`, `/provider`, `/endpoint` also work as one-liners.
+- **Model-driven endpoint auto-config.** `/auto <url>` or Settings option 4 fetches the endpoint's `/models`, has a free selector model choose the right model, translates the endpoint into config values, then tests it with a tiny live request and falls through to the next candidate if it is broken. On OpenRouter only free models are considered.
+- **Windows Search aliases with admin.** The installer creates Start Menu shortcuts for **`cmd`**, **`cmdk`**, **`console`**, **`terminal`** and **Command Prompt (Kids)**, all with the cmd.exe icon and **Run as administrator** enabled. `cmd` is a Windows Search name only. `console` and `terminal` are hard links next to `cmdk.exe` and also registered as App Paths, so Win+R accepts `cmdk`, `console` or `terminal`.
+- **Never refuses; this is cmd.** Every command is allowed. Deleting files, killing programs, shutdown, registry/service/account/security changes, `format`, `diskpart`, `bcdedit`, recursive deletes and similar simply ask a plain `y/n` question first. Set `"confirm_risky": false` in the config to skip those questions. Command output is treated as untrusted data by the model.
+- **Limits.** `set` in a command is not persisted, compound `cd` is not persisted, and interactive commands that wait for typing are not supported.
 
 ## Install
 
-### From a release (recommended)
+### From the MSI (recommended)
 
-1. Download `cmdkids-<version>-windows-x86_64.zip` from [Releases](../../releases) and extract it.
-2. In PowerShell, from the extracted folder:
+1. Download `cmdkids-<version>-x64.msi` from [Releases](../../releases) and run it.
+2. The MSI does the setup: installs to `C:\Program Files\Command Prompt (Kids)`, creates the Start Menu and desktop shortcuts (`cmd`, `cmdk`, `console`, `terminal`, `Command Prompt (Kids)`) with the cmd.exe icon and **Run as administrator**, installs `console.exe` and `terminal.exe` next to `cmdk.exe`, and registers App Paths for `cmdk.exe`, `console.exe` and `terminal.exe`.
+3. Search Windows for `cmd`, `cmdk`, `console`, `terminal` or `Command Prompt (Kids)`. `Win+R` accepts `cmdk`, `console` and `terminal`; `cmd` is a Windows Search name only.
 
-   ```powershell
-   pwsh -File .\install.ps1
-   ```
+Unattended: `msiexec /i cmdkids-<version>-x64.msi /qn`. Remove it from Apps & Features or with `msiexec /x cmdkids-<version>-x64.msi`.
 
-   No administrator rights are needed. The installer:
-   - copies everything to `%LOCALAPPDATA%\Programs\Command Prompt (Kids)`;
-   - creates `console.exe`, `terminal.exe` and `cmd.exe` hard links next to `cmdk.exe`;
-   - creates Start Menu shortcuts named `Command Prompt (Kids)`, `cmdk`, `cmd`, `console`, `terminal`, and a desktop shortcut, all with the cmd.exe icon and **Run as administrator** enabled;
-   - registers per-user App Paths for `cmdk.exe`, `cmd.exe`, `console.exe`, `terminal.exe`;
-   - adds the install folder to your user `PATH` (skip with `-NoPathUpdate`).
+The zip (`install.ps1`) is still published as a per-user fallback without UAC. Requirements: 64-bit Windows 10/11 and `curl.exe` (ships with Windows 10 1803+ and Windows 11).
 
-3. Search Windows for `cmdk`, `cmd`, `console` or `terminal` (or `Command Prompt (Kids)`), or press `Win+R` and type one of them.
+### Configuration
 
-To remove it: `pwsh -File uninstall.ps1` (from the install folder or the extracted release). Add `-RemoveConfig` to also delete `%APPDATA%\cmdkids`.
-
-Requirements: 64-bit Windows 10/11. `curl.exe` (included with Windows 10 1803+ and Windows 11) is used for HTTPS. No admin rights are required to run.
-
-### First run
-
-Launching in a terminal starts a short setup wizard:
-
-1. **Free & keyless** — Pollinations `openai-fast`; no account, works immediately, a few seconds per AI request.
-2. **OpenRouter free** — `openrouter/free`; needs a free key from <https://openrouter.ai/keys>, or `OPENROUTER_API_KEY` already set in your environment. Fast and recommended if you have a key.
-3. **Auto-configure** — paste any OpenAI-compatible endpoint URL and optional key; a model reads `/models`, picks the model, and a live test verifies it.
-4. **Raw commands only** — no AI; literal `cmd` commands and instant intents still work.
-5. **Keep current settings** (shown when running `/setup` again).
-
-Setup is optional to repeat later: use `/setup` or `/settings` anytime. A config file is written to `%APPDATA%\cmdkids\config.json` (override with `--config PATH` or `CMDKIDS_CONFIG`).
-
+No setup runs inside the app. It starts directly with the keyless Pollinations `openai-fast` default, or with `openrouter/free` when `OPENROUTER_API_KEY` is set and no config file exists. `/settings` changes the model, key, endpoint, timeout, fast-path mode, confirmations and verbosity at any time. Settings live in `%APPDATA%\cmdkids\config.json` (override with `--config PATH` or `CMDKIDS_CONFIG`).
 ## Usage
 
 Type a request at the prompt. `/help` lists everything.
@@ -112,14 +88,12 @@ cmdk --config C:\temp\kids.json /c "show me what is using space in this folder"
 ```
 cmdk                                 interactive prompt
 cmdk /c "text"                       one-shot natural language or cmd command
-cmdk --setup                         force the setup wizard (interactive terminals)
 cmdk --settings                      open settings first
 cmdk --config PATH                   config file to use (also CMDKIDS_CONFIG)
 cmdk --model ID                      temporary model override
 cmdk --api-base URL                  temporary endpoint (sets provider custom unless also --provider)
 cmdk --api-key KEY                   temporary API key override
 cmdk --provider NAME                 pollinations | openrouter | custom | none
-cmdk --no-setup                      skip first-run setup (raw/instant, or configured AI)
 cmdk --no-banner                     skip the startup banner (useful when launched from cmd.exe, whose header stays visible)
 cmdk --verbose                       show status/timing lines and AI explanations
 cmdk --version | --help
@@ -133,7 +107,6 @@ Temporary overrides are not saved unless you change them in `/settings` or use `
 |---|---|
 | `/help` | Help and examples. |
 | `/settings` | Menu: model, key, provider preset, auto-detect endpoint, fast-path toggle, safety toggle, timeout, verbosity, reset. |
-| `/setup` | Run the setup wizard again. |
 | `/model [id]` | Show or set the model id. |
 | `/key [key\|clear]` | Show key status, set a saved key, or clear it (`OPENROUTER_API_KEY` still applies when set). |
 | `/provider [pollinations\|openrouter\|custom\|off]` | Switch preset. |
@@ -149,7 +122,7 @@ Temporary overrides are not saved unless you change them in `/settings` or use `
 
 ## Models, keys and endpoints
 
-`/settings` and `/setup` share the same provider presets:
+`/settings` uses these provider presets:
 
 | Provider | Chat URL | Key | Notes |
 |---|---|---|---|
@@ -166,7 +139,7 @@ Temporary overrides are not saved unless you change them in `/settings` or use `
 4. Send a tiny "Reply with the single word OK." request to the chosen model. Tool-only, rate-limited or broken models are skipped and the next candidate is tested (up to 5).
 5. Show `provider`, `API base`, `model`, and why; save only after you confirm.
 
-Example config (written by setup/settings):
+Example config (written by `/settings`):
 
 ```json
 {
@@ -187,7 +160,7 @@ Example config (written by setup/settings):
 }
 ```
 
-If you paste a key into setup/settings it is stored as plain text in this file (user profile only). Prefer leaving it empty and setting `OPENROUTER_API_KEY` in your environment if you do not want it on disk. Keys are only sent to the endpoint for the active provider.
+If you paste a key into `/settings` it is stored as plain text in this file (user profile only). Prefer leaving it empty and setting `OPENROUTER_API_KEY` in your environment if you do not want it on disk. Keys are only sent to the endpoint for the active provider.
 
 ## How it works
 
@@ -249,12 +222,12 @@ blood build cmdkids.main -o cmdk.exe
 ### Tests
 
 - `blood test` — 21 unit tests for config round-trips and URL normalization, JSON escaping/parsing, model action parsing, history trimming, prompt body construction, raw-command detection, aliases, instant intents, risk classification, and output context.
-- `pwsh -File .\tests\smoke.ps1` — 11 end-to-end tests driving the built `cmdk.exe` against a local mock OpenAI-compatible endpoint (`tests/mock-openai.js`, requires Node.js): version, raw fast path, instant intent, persistent `cd`, hard block, custom endpoint translation, custom endpoint in a piped session, AI ask → `y` executes, AI ask → `n` cancels, auto-detect saving a translated config, instant parent navigation.
+- `pwsh -File .\tests\smoke.ps1` — 11 end-to-end tests driving the built `cmdk.exe` against a local mock OpenAI-compatible endpoint (`tests/mock-openai.js`, requires Node.js): version, raw fast path, instant intent, persistent `cd`, `format c:` y/n confirmation without refusal, custom endpoint translation, custom endpoint in a piped session, AI ask → `y` executes, AI ask → `n` cancels, auto-detect saving a translated config, instant parent navigation.
 
 ### Project layout
 
 ```
-main.blood            REPL, CLI, setup wizard, settings, conversation flow, rendering
+main.blood            REPL, CLI, settings, conversation flow, rendering
 src/config.blood      Config, providers, presets, config JSON IO, URL helpers
 src/brain.blood       prompts, request building, curl transport, parsing, history, discovery, tests
 src/runner.blood      risk classifier, raw/alias/instant resolution, cmd.exe execution, tests
@@ -270,7 +243,7 @@ tests/                Node mock endpoint and PowerShell smoke suite
 - Windows x86-64 only. It shells out to `cmd.exe` and `curl.exe`.
 - Interactive console programs that wait for typing (`pause`, `set /p`, `choice`, `diskpart`, editors, `more` without a pipe, installers) are not supported because child stdin is null. GUI apps are opened with `start "" <app>`.
 - Direct `cd` persists. `set`/`setx` changes are not kept between commands (`setx` is confirmed first), and `cd` inside `a && cd b` only affects that command line.
-- The risk classifier is pattern-based. It blocks the obvious catastrophic and download-and-execute cases and confirms other high-impact commands, but it is not a security sandbox. Turn on `/verbose on` if you want to see each translated command line before answering `y`.
+- cmdk refuses nothing: it is cmd with an AI translator. High-impact commands ask a `y/n` question by default; set `"confirm_risky": false` to skip confirmations. Turn on `/verbose on` to see each translated command line.
 - Free model endpoints are best-effort and can be slow or rate-limited. Pollinations has no SLA; OpenRouter's free router and free models vary. Use `/settings` to switch models or point at your own endpoint.
 - `confidence` is self-reported by the model; the app pairs it with deterministic checks.
 - Blood is pre-alpha. Building requires the pinned Blood 0.0.19 toolchain; newer compiler releases may need small syntax updates.

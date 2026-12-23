@@ -60,10 +60,25 @@ if (Test-Path -LiteralPath $demo -PathType Leaf) {
 
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$sumLines = @($hash + '  ' + (Split-Path -Leaf $zip))
+
+# The MSI is the real installer/setup: files, shortcuts (Run as administrator), App Paths.
+$env:PATH = (Join-Path $env:USERPROFILE '.dotnet\tools') + ';' + $env:PATH
+if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+    throw 'wix (WiX Toolset 5) is required to build the MSI. Run: dotnet tool install --global wix --version 5.0.2'
+}
+$msi = Join-Path $dist ("cmdkids-$Version-x64.msi")
+if (Test-Path -LiteralPath $msi) { Remove-Item -LiteralPath $msi -Force }
+& wix build (Join-Path $root 'installer\Product.wxs') -arch x64 -o $msi
+if ($LASTEXITCODE -ne 0) { throw 'wix build failed' }
+$msiHash = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+$sumLines += ($msiHash + '  ' + (Split-Path -Leaf $msi))
+
 $sums = Join-Path $dist 'SHA256SUMS.txt'
-$line = $hash + '  ' + (Split-Path -Leaf $zip)
-Set-Content -LiteralPath $sums -Value $line -Encoding ASCII
+Set-Content -LiteralPath $sums -Value $sumLines -Encoding ASCII
 
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 Write-Host "Packaged $zip"
 Write-Host "SHA256 $hash"
+Write-Host "Packaged $msi"
+Write-Host "SHA256 $msiHash"
