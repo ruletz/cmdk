@@ -4,7 +4,7 @@
 
 Written from scratch in [Blood](https://blood-lang.org) (0.0.19, Windows x86-64). Source and releases: <https://github.com/ruletz/cmdk>.
 
-![Command Prompt (Kids) demo: an instant "list files", an AI-translated search for the largest files, a y/n confirmation that deletes temp files, and a blocked format command](docs/demo.gif)
+![Command Prompt (Kids) running in a classic cmd.exe window: an instant "list files", an AI-translated search for the largest files, a y/n confirmation that deletes temp files, and a blocked format command](docs/demo.gif)
 
 ```
 C:\Users\me\Downloads> show me the 5 largest files here
