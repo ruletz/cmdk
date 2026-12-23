@@ -38,6 +38,7 @@ pub struct AppState {
     unknown_arg: str,
     cli_command: str,
     no_setup: bool,
+    no_banner: bool,
     last_exit: i32,
 }
 
@@ -205,6 +206,7 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
     let cli_cmd: str = ""
     let one_shot: bool = false
     let no_setup: bool = false
+    let no_banner: bool = false
     let verbose_flag: bool = false
 
     let argc: u64 = arg_count()
@@ -253,6 +255,7 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
         if a == "--version" || a == "-v" || a == "/version" { show_version = true; ai = ai + 1u64; continue }
         if a == "--help" || a == "-h" || a == "/?" || a == "/help" { show_help = true; ai = ai + 1u64; continue }
         if a == "--no-setup" || a == "--yes" || a == "-y" { no_setup = true; ai = ai + 1u64; continue }
+        if a == "--no-banner" || a == "--quiet" || a == "-q" { no_banner = true; ai = ai + 1u64; continue }
         if a == "--verbose" { verbose_flag = true; ai = ai + 1u64; continue }
         unknown = "unknown option '${a}' (try cmdk --help)"
         ai = ai + 1u64
@@ -319,6 +322,7 @@ fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, st
         unknown_arg: unknown,
         cli_command: cli_cmd,
         no_setup,
+        no_banner,
         last_exit: 0i32,
     }
 }
@@ -413,7 +417,7 @@ fn help_text() -> str {
         "  /auto [url]               search an endpoint's /models and let a model pick the config",
         "  /mode [fast|ai]           fast: raw commands + instant intents bypass AI; ai: everything to AI",
         "  /timeout [secs]           command timeout (5-300)",
-        "  /verbose [on|off]         show the AI explanation when it gives one",
+        "  /verbose [on|off]         show status/timing lines and AI explanations (off by default)",
         "  /config                   show current settings",
         "  /reset                    forget the conversation and translation cache",
         "  /cls                      clear the screen",
@@ -424,6 +428,7 @@ fn help_text() -> str {
         "  cmdk                      start interactive mode",
         "  cmdk /c \"list files\"      one-shot: print only the command output",
         "  cmdk --setup              setup on first run (also runs automatically in a terminal)",
+        "  cmdk --no-banner          skip the startup banner so cmd.exe's own header stays at the top",
         "  cmdk --config PATH        use a different config file (or set CMDKIDS_CONFIG)",
         "  cmdk --model ID --api-base URL --api-key KEY --provider NAME   temporary overrides",
         "",
@@ -480,7 +485,8 @@ fn add_ask_history(mut st: AppState, a: ModelAction) {
 // ---------------------------------------------------------------------------
 
 fn show_result(st: AppState, res: RunResult, marker: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let show_marker: bool = st.interactive && !st.one_shot && marker.len > 0u64
+    // Status markers are opt-in (verbose); by default the output is plain cmd output.
+    let show_marker: bool = st.interactive && !st.one_shot && st.verbose && marker.len > 0u64
     if show_marker { sayln("${marker} ${res.command}")? }
     if res.cleared { return }
     if res.spawn_error.len > 0u64 {
@@ -488,17 +494,17 @@ fn show_result(st: AppState, res: RunResult, marker: str) needs { std.sys.Stdio 
         return
     }
     if res.timed_out {
-        sayln("[timed out after ${st.cfg.timeout_secs}s]")?
+        sayln("cmd: timed out after ${st.cfg.timeout_secs}s")?
     }
     write_command_output(res.output)?
     if res.exit_code != 0i32 {
         if st.interactive && !st.one_shot {
-            sayln("[exit code ${res.exit_code}]")?
+            sayln("cmd: exit code ${res.exit_code}")?
         } else {
             std.sys.Stdio.eprintln("cmdk: exit code ${res.exit_code}")
         }
-    } else if st.interactive && !st.one_shot && res.output.trim().len == 0u64 && marker.len > 0u64 && !res.cd_changed {
-        sayln("[done]")?
+    } else if st.interactive && !st.one_shot && st.verbose && res.output.trim().len == 0u64 && marker.len > 0u64 && !res.cd_changed {
+        sayln("done")?
     }
 }
 
@@ -523,7 +529,13 @@ fn cache_put(mut st: AppState, key: str, command: str) {
 
 fn process_input(mut st: AppState, input: str, one_shot: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
     let raw: str = input.trim().clone()
-    if raw.len == 0u64 { return }
+    if raw.len == 0u64 {
+        // An empty line answers a pending y/n question with its default, No.
+        if st.pending.active && st.pending.yes_no {
+            handle_natural(mut st, raw, one_shot)?
+        }
+        return
+    }
     let low: str = std.text.lower(raw)
     if raw.starts_with("/") || low == "help" || low == "?" || low == "settings" || low == "setup" || low == "exit" || low == "quit" || low == ":q" {
         let want_exit: bool = exec_app_command(mut st, raw, low)?
@@ -886,7 +898,7 @@ fn settings_text(st: AppState) -> str needs { std.sys.Env } {
         "  5) Toggle fast path (raw commands + instant intents bypass AI): ${onoff(st.cfg.direct_commands)}",
         "  6) Toggle safety confirmations: ${onoff(st.cfg.confirm_risky)}",
         "  7) Command timeout (${st.cfg.timeout_secs}s)",
-        "  8) Toggle verbose: ${onoff(st.verbose)}",
+        "  8) Toggle verbose (status/timing lines + AI explanations): ${onoff(st.verbose)}",
         "  9) Reset conversation and cache",
         "  Enter or b) Back (settings are saved as you change them)",
     ]
@@ -1009,7 +1021,7 @@ fn normalize_cache_key(s: str) -> str {
 fn run_fast_resolution(mut st: AppState, res: Resolution) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
     let risk: Risk = classify_risk(res.command)
     if risk.level is RiskLevel.Block {
-        if st.interactive && !st.one_shot { sayln("[blocked] ${res.command}")? }
+        if st.interactive && !st.one_shot && st.verbose { sayln("blocked: ${res.command}")? }
         say_error("I can't run that: ${risk.reason}")
         add_history(mut st, "user".clone(), "[user asked for a raw/fast command: ${res.command}]")
         add_history(mut st, "assistant".clone(), synth_reply("none", "I can't run that: ${risk.reason}."))
@@ -1017,11 +1029,11 @@ fn run_fast_resolution(mut st: AppState, res: Resolution) needs { std.sys.Stdio,
         return
     }
     if risk.level is RiskLevel.Confirm && st.cfg.confirm_risky {
-        let q: str = "Safety check: ${risk.reason}. Run it? (y/n)"
-        if st.interactive && !st.one_shot { sayln("[check] ${res.command}")? }
+        let q: str = "Safety check: ${risk.reason}. Run it? y/n"
+        if st.interactive && !st.one_shot && st.verbose { sayln("check: ${res.command}")? }
         sayln("Safety check: ${risk.reason}.")?
         sayln("  ${res.command}")?
-        let yn_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+        let yn_opt: Option<str> = ask_line(mut st.reader, "Run it? y/n ")
         let yn: i64 = if yn_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
         if yn == 1i64 {
             let r2: Resolution = res
@@ -1041,9 +1053,9 @@ fn execute_resolution(mut st: AppState, res: Resolution, marker_override: str) n
     } else {
         match res.source {
             ResolutionSource.RawExact => "".clone(),
-            ResolutionSource.RawAlias => "[alias]".clone(),
-            ResolutionSource.Instant => "[fast]".clone(),
-            _ => "[cmd]".clone(),
+            ResolutionSource.RawAlias => "alias:".clone(),
+            ResolutionSource.Instant => "fast:".clone(),
+            _ => "cmd:".clone(),
         }
     }
     let run: RunResult = run_command(res.command, st.cwd, st.cfg.timeout_secs)
@@ -1063,6 +1075,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
     // 1) Resolve an answer to a pending yes/no question locally when possible.
     if st.pending.active {
         let yn: i64 = yes_no_value(raw)
+        if raw.trim().len() == 0u64 { yn = 0i64 } // Enter accepts the y/n default: No
         if st.pending.yes_no && yn == 0i64 {
             add_history(mut st, "user".clone(), raw)
             add_history(mut st, "assistant".clone(), synth_reply("reply", "The user said no, so the action was cancelled."))
@@ -1079,7 +1092,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
             let risk: Risk = classify_risk(cmd)
             let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
             apply_cwd(mut st, run)
-            show_result(st, run, if st.interactive && !st.one_shot { "[confirmed]" } else { "" })?
+            show_result(st, run, if st.interactive && !st.one_shot { "confirmed:" } else { "" })?
             add_history(mut st, "user".clone(), run.context)
             return
         }
@@ -1100,7 +1113,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
 
     // 3) AI middleman.
     if st.cfg.provider is Provider.NoneSet {
-        if st.interactive && !st.one_shot { sayln("[off] ${raw}")? }
+        if st.interactive && !st.one_shot && st.verbose { sayln("off: ${raw}")? }
         sayln("AI is off, so I can only run cmd commands and instant intents (for example: dir, list files, open notepad, show my ip).")?
         sayln("Turn AI on with /setup or /provider pollinations.")?
         st.last_exit = 1i32
@@ -1120,7 +1133,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
                 add_history(mut st, "assistant".clone(), synth_run(c.command, c.confidence))
                 let run: RunResult = run_command(c.command, st.cwd, st.cfg.timeout_secs)
                 apply_cwd(mut st, run)
-                show_result(st, run, if st.interactive && !st.one_shot { "[cache]" } else { "" })?
+                show_result(st, run, if st.interactive && !st.one_shot { "cache:" } else { "" })?
                 add_history(mut st, "user".clone(), run.context)
                 return
             },
@@ -1146,7 +1159,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
         let risk: Risk = classify_risk(cmd)
         if risk.level is RiskLevel.Block {
             add_history(mut st, "assistant".clone(), synth_reply("none", "I can't run that: ${risk.reason}."))
-            if !one_shot && st.interactive { sayln("[ai ${call.elapsed_ms}ms] ${cmd}")? }
+            if !one_shot && st.interactive && st.verbose { sayln("ai ${call.elapsed_ms}ms: ${cmd}")? }
             sayln("I can't do that: ${risk.reason}.")?
             add_history(mut st, "user".clone(), "[blocked: ${risk.reason}]")
             st.pending.active = false
@@ -1155,14 +1168,14 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
         }
         if a.confidence < 0.65f64 {
             // The model was not confident: turn its guess into a simple yes/no check.
-            let q: str = "Did you mean: ${cmd}? (y/n)"
+            let q: str = "Did you mean: ${cmd}? y/n"
             let choices: Vec<str> = ["y".clone(), "n".clone()]
             st.pending = Pending { active: true, question: q.clone(), choices: choices.clone(), command: cmd.clone(), yes_no: true }
             add_history(mut st, "assistant".clone(), synth_ask(q.clone(), choices, cmd))
-            if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] not sure")? }
+            if st.interactive && !st.one_shot && st.verbose { sayln("ai ${call.elapsed_ms}ms: not sure")? }
             sayln("I'm not sure. Did you mean: ${cmd}?")?
             if !one_shot {
-                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? y/n ")
                 let yn: i64 = if ans_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
                 if yn == 1i64 {
                     let yes_text: str = ans_opt ?? "y"
@@ -1171,7 +1184,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
                     add_history(mut st, "assistant".clone(), synth_run(cmd, 0.99f64))
                     let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
                     apply_cwd(mut st, run)
-                    show_result(st, run, if st.interactive { "[confirmed]" } else { "" })?
+                    show_result(st, run, if st.interactive { "confirmed:" } else { "" })?
                     add_history(mut st, "user".clone(), run.context)
                 } else {
                     sayln("Cancelled.")?
@@ -1181,15 +1194,15 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
             return
         }
         if risk.level is RiskLevel.Confirm && st.cfg.confirm_risky {
-            let q: str = "Safety check: ${risk.reason}. Run this command? (y/n)"
+            let q: str = "Safety check: ${risk.reason}. Run this command? y/n"
             let choices: Vec<str> = ["y".clone(), "n".clone()]
             st.pending = Pending { active: true, question: q.clone(), choices, command: cmd.clone(), yes_no: true }
             add_history(mut st, "assistant".clone(), synth_ask(q.clone(), ["y".clone(), "n".clone()], cmd))
-            if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] needs a safety check")? }
+            if st.interactive && !st.one_shot && st.verbose { sayln("ai ${call.elapsed_ms}ms: needs a safety check")? }
             sayln("Safety check: ${risk.reason}.")?
             sayln("  ${cmd}")?
             if !one_shot {
-                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? y/n ")
                 let yn: i64 = if ans_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
                 if yn == 1i64 {
                     let yes_text: str = ans_opt ?? "y"
@@ -1198,7 +1211,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
                     add_history(mut st, "assistant".clone(), synth_run(cmd, 0.99f64))
                     let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
                     apply_cwd(mut st, run)
-                    show_result(st, run, if st.interactive { "[confirmed]" } else { "" })?
+                    show_result(st, run, if st.interactive { "confirmed:" } else { "" })?
                     add_history(mut st, "user".clone(), run.context)
                 } else {
                     sayln("Cancelled.")?
@@ -1211,7 +1224,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
         st.pending.active = false
         add_history(mut st, "assistant".clone(), synth_run(cmd, a.confidence))
         if st.verbose && a.answer.len > 0u64 { sayln(a.answer)? }
-        let marker: str = if st.interactive && !st.one_shot { "[ai ${call.elapsed_ms}ms]" } else { "" }
+        let marker: str = if st.interactive && !st.one_shot && st.verbose { "ai ${call.elapsed_ms}ms:" } else { "" }
         let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
         apply_cwd(mut st, run)
         show_result(st, run, marker)?
@@ -1233,17 +1246,30 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
         }
         st.pending = Pending { active: true, question: a.question.clone(), choices: choices.clone(), command: a.command.clone(), yes_no: yn }
         add_ask_history(mut st, a)
-        if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] asks")? }
-        sayln(a.question)?
-        if choices.len() > 0u64 {
-            let labels: Vec<str> = Vec.with_capacity(choices.len())
-            for i in 0..choices.len() {
-                labels.push("${choices[i]}")
+        if st.interactive && !st.one_shot && st.verbose { sayln("ai ${call.elapsed_ms}ms: asks")? }
+        if yn {
+            // Plain y/n confirmation on the question line, without brackets.
+            let q: str = a.question.replace("(y/n)", "").replace("(y/N)", "").replace("(Y/n)", "").replace("(Y/N)", "").replace("[y/n]", "").replace("[Y/n]", "").replace("[y/N]", "").replace("[Y/N]", "").trim().clone()
+            let ql: str = std.text.lower(q)
+            if !(ql.contains("y/n") || ql.contains("yes/no")) {
+                q.push(" y/n")
             }
-            let hint: str = std.text.join(labels, " / ")
-            sayln("Choices: ${hint}")?
-            if !one_shot {
-                sayln("(Answer in a few words, or press Enter to cancel.)")?
+            if st.interactive && !one_shot {
+                write_str(q)?
+                write_str(" ")?
+            } else {
+                sayln(q)?
+            }
+        } else {
+            sayln(a.question)?
+            if choices.len() > 0u64 {
+                let labels: Vec<str> = Vec.with_capacity(choices.len())
+                for i in 0..choices.len() {
+                    let n: u64 = i + 1u64
+                    labels.push("${n}) ${choices[i]}")
+                }
+                let hint: str = std.text.join(labels, "  ")
+                sayln("Choices: ${hint}")?
             }
         }
         return
@@ -1252,7 +1278,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
     if kind is ActionKind.Reply {
         st.pending.active = false
         add_history(mut st, "assistant".clone(), synth_reply("reply", a.answer))
-        if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms]")? }
+        if st.interactive && !st.one_shot && st.verbose { sayln("ai ${call.elapsed_ms}ms:")? }
         sayln(a.answer)?
         st.last_exit = 0i32
         return
@@ -1262,7 +1288,7 @@ fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.St
     st.pending.active = false
     let msg: str = if a.answer.len > 0u64 { a.answer } else { "Sorry, I can't help with that.".clone() }
     add_history(mut st, "assistant".clone(), synth_reply("none", msg))
-    if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms]")? }
+    if st.interactive && !st.one_shot && st.verbose { sayln("ai ${call.elapsed_ms}ms:")? }
     sayln(msg)?
     st.last_exit = 1i32
 }
@@ -1323,12 +1349,14 @@ fn run_app() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.
         title.stdout = std.sys.Stream.Inherit
         title.stderr = std.sys.Stream.Inherit
         let _ = try std.sys.Process.run_status(title)
-        sayln(banner_text(st))?
-        sayln("")?
+        if !st.no_banner {
+            sayln(banner_text(st))?
+            sayln("")?
+        }
     }
 
     loop {
-        let prompt: str = if !st.interactive { "".clone() } else if st.pending.active { "answer> ".clone() } else { "${st.cwd}>" }
+        let prompt: str = if !st.interactive { "".clone() } else if st.pending.active && st.pending.yes_no { "".clone() } else if st.pending.active { "answer> ".clone() } else { "${st.cwd}>" }
         let line_opt: Option<str> = reader_line(mut st.reader, prompt)?
         let .Some(line) = line_opt else { break }
         process_input(mut st, line, false)?

@@ -89,7 +89,7 @@ try {
     Check 'cd persists between piped turns' ($r.Output -match [regex]::Escape($work)) $r.Output
 
     $r = Run-Cmdk @('--config', $config, '--provider', 'none', '/c', 'format c:')
-    Check 'format c: is blocked' (($r.Output -match 'never allowed') -and $r.Code -ne 0) ("code=$($r.Code) " + $r.Output)
+    Check 'format c: asks for y/n confirmation, never a hard refusal' (($r.Output -match 'this formats a drive') -and ($r.Output -match 'Run it\? y/n') -and ($r.Output -match 'Cancelled')) ("code=$($r.Code) " + $r.Output)
 
     $mockArgs = @('--config', $mockConfig, '--provider', 'custom', '--api-base', $base, '--model', 'mock/tiny-chat', '--api-key', 'test')
     $r = Run-Cmdk ($mockArgs + @('/c', 'make me a sandwich'))

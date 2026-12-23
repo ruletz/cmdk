@@ -4,29 +4,24 @@
 
 Written from scratch in [Blood](https://blood-lang.org) (0.0.19, Windows x86-64). Source and releases: <https://github.com/ruletz/cmdk>.
 
-![Command Prompt (Kids) running in a classic cmd.exe window: an instant "list files", an AI-translated search for the largest files, a y/n confirmation that deletes temp files, and a blocked format command](docs/demo.gif)
+![Command Prompt (Kids) running in a real default-size cmd.exe window: an instant "list files", an AI-translated search for the largest files, a y/n question, and the real cmd output](docs/demo.gif)
 
 ```
 C:\Users\me\Downloads> show me the 5 largest files here
-[ai 814ms] dir /a-d /o-s /b | findstr /n "^" | findstr "^[1-5]:"
 1:movie.mkv
 2:game-setup.exe
 ...
 C:\Users\me\Downloads> delete all the tmp files here
-[ai 1445ms] asks
-Delete all .tmp files in this folder?
-Choices: y / n
-answer> y
-[confirmed] del /q *.tmp
+Delete all .tmp files in this folder? y/n y
 C:\Users\me\Downloads> ls
-[alias] dir
+ Volume in drive C has no label.
 ...
 ```
 
 ## What it does
 
 - **Natural language → `cmd.exe`.** The AI is a middleman: it returns one JSON action (`run`, `ask`, `reply`, `none`), and the app executes real commands in `cmd.exe` and shows the real output.
-- **Asks simple questions until confident.** Ambiguous or risky requests get a short `y/n` or few-word choice. If the model already proposed a command with a yes/no question, answering `y` runs it immediately without another AI roundtrip; `n` cancels immediately.
+- **Asks simple questions until confident.** Ambiguous or risky requests get a short `y/n` or few-word choice. Yes/no questions stay on one line with a plain `y/n` prompt, e.g. `Delete all .tmp files in this folder? y/n y`: answering `y` runs the proposed command immediately without another AI roundtrip; `n` or Enter cancels. By default only cmd-like output is printed; `/verbose on` adds status lines such as `fast: dir`, `ai 814ms: dir ...`, `confirmed: del ...` and any model explanation.
 - **Sends `cmd` output back.** Every command's exit code, directory and output are fed into the conversation, so follow-ups like "what did that error mean?" work from the real output.
 - **Nearly `cmd`-fast where it matters.**
   - Literal commands (`dir`, `ipconfig /all`, `ping google.com`, pipes, `&&`, …) run directly, no network.
@@ -95,7 +90,7 @@ Type a request at the prompt. `/help` lists everything.
 | `go to desktop` | Instant → `cd /d "%USERPROFILE%\Desktop"` (persists in the session). |
 | `make a folder called My Games` | Instant → `mkdir "My Games"`. |
 | `show me the 5 largest files here` | AI → proposes a real `cmd` pipeline, runs it, shows output. |
-| `delete all the tmp files here` | AI asks `Delete all .tmp files in this folder? y/n` with a proposed command. `y` runs it immediately; `n` cancels. |
+| `delete all the tmp files here` | AI asks `Delete all .tmp files in this folder? y/n` with a proposed command, npm-style. `y` runs it immediately; `n` or Enter cancels. |
 | `what did that error mean?` | AI answers using the real exit code and output from the previous command. |
 | `format c:` | Blocked locally with an explanation; never executed. |
 | `shutdown /s /t 0` | Deterministic safety check asks for confirmation first. |
@@ -122,7 +117,8 @@ cmdk --api-base URL                  temporary endpoint (sets provider custom un
 cmdk --api-key KEY                   temporary API key override
 cmdk --provider NAME                 pollinations | openrouter | custom | none
 cmdk --no-setup                      skip first-run setup (raw/instant, or configured AI)
-cmdk --verbose                       show AI explanations when provided
+cmdk --no-banner                     skip the startup banner (useful when launched from cmd.exe, whose header stays visible)
+cmdk --verbose                       show status/timing lines and AI explanations
 cmdk --version | --help
 ```
 
@@ -142,7 +138,7 @@ Temporary overrides are not saved unless you change them in `/settings` or use `
 | `/auto [url]` | Search the endpoint's `/models`, have a model pick and translate the config, verify it, and save on confirmation. |
 | `/mode [fast\|ai]` | `fast` (default): raw commands and instant intents bypass AI. `ai`: everything except cmdk commands goes to AI. |
 | `/timeout [secs]` | Command timeout, 5–300 s (default 30). |
-| `/verbose [on\|off]` | Show the model's optional explanation. |
+| `/verbose [on\|off]` | Show status/timing lines (`fast:`, `ai 814ms:`, `confirmed:`), the `done` line and any model explanation. Off by default so output looks like plain cmd. |
 | `/config` | Show settings, including where the key comes from. |
 | `/reset` | Forget conversation, pending question and translation cache. |
 | `/cls` | Clear the screen. |
@@ -220,7 +216,7 @@ If you paste a key into setup/settings it is stored as plain text in this file (
 
 - **Model protocol:** one JSON object with `action`, `confidence`, `command`, `question`, `choices`, `answer`. The parser tolerates code fences and surrounding prose by extracting the first JSON object. Replies that are not usable JSON produce a clear error and the failed turn is removed from history.
 - **Confidence:** a `run` below confidence 0.65 is converted into a yes/no "Did you mean …?" check.
-- **Pending questions:** while a question is pending, the next line is treated as its answer rather than as a new fast-path request. Yes/no asks with a proposed command and the right choices are resolved locally (`y` executes with `[confirmed]`, `n` cancels) or sent to the model when more interpretation is needed.
+- **Pending questions:** while a question is pending, the next line is treated as its answer rather than as a new fast-path request. Yes/no asks with a proposed command and the right choices are resolved locally (`y` executes, `n` or Enter cancels) or sent to the model when more interpretation is needed.
 - **Result feedback:** after every fast-path, cached, confirmed or AI-executed command, a synthetic `[cmd result]` message with command, exit code, directory and clipped output (5000 chars) is appended to history. History is trimmed by message count and characters before each request.
 - **Risk checks:** `classify_risk()` returns `Safe`, `Confirm` or `Block`. `Confirm` is bypassed when the user just answered the AI's own yes/no question or the deterministic "Run it?" prompt for the same action; `Block` is never bypassed.
 - **Transport:** `curl.exe` is invoked directly (no shell) with a temp request body, `--connect-timeout 10`, `--max-time` equal to the configured timeout, and `-w` to capture the HTTP status. This avoids depending on Blood's pre-alpha TLS stack. One immediate retry is made for curl/network errors, timeouts, HTTP 429 and 5xx.
@@ -271,7 +267,7 @@ tests/                Node mock endpoint and PowerShell smoke suite
 - Windows x86-64 only. It shells out to `cmd.exe` and `curl.exe`.
 - Interactive console programs that wait for typing (`pause`, `set /p`, `choice`, `diskpart`, editors, `more` without a pipe, installers) are not supported because child stdin is null. GUI apps are opened with `start "" <app>`.
 - Direct `cd` persists. `set`/`setx` changes are not kept between commands (`setx` is confirmed first), and `cd` inside `a && cd b` only affects that command line.
-- The risk classifier is pattern-based. It blocks the obvious catastrophic and download-and-execute cases and confirms other high-impact commands, but it is not a security sandbox. Review the `[ai ...]`/`[confirmed]` command line before answering `y`.
+- The risk classifier is pattern-based. It blocks the obvious catastrophic and download-and-execute cases and confirms other high-impact commands, but it is not a security sandbox. Turn on `/verbose on` if you want to see each translated command line before answering `y`.
 - Free model endpoints are best-effort and can be slow or rate-limited. Pollinations has no SLA; OpenRouter's free router and free models vary. Use `/settings` to switch models or point at your own endpoint.
 - `confidence` is self-reported by the model; the app pairs it with deterministic checks.
 - Blood is pre-alpha. Building requires the pinned Blood 0.0.19 toolchain; newer compiler releases may need small syntax updates.
