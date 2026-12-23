@@ -24,7 +24,7 @@ $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 
 # Start Menu and desktop shortcuts.
 $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-foreach ($name in @('Command Prompt (Kids)', 'cmdk', 'console', 'terminal')) {
+foreach ($name in @('Command Prompt (Kids)', 'cmdk', 'console', 'terminal', 'cmd')) {
     Remove-Item -LiteralPath (Join-Path $programs ($name + '.lnk')) -Force
 }
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -33,7 +33,7 @@ if ($desktop) {
 }
 
 # App Paths.
-foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe')) {
+foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe')) {
     Remove-Item -Path ('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $exeName) -Recurse -Force
 }
 
@@ -45,7 +45,7 @@ if ($userPath) {
 }
 
 # Installed files.
-foreach ($file in @('cmdk.exe', 'console.exe', 'terminal.exe', 'uninstall.ps1')) {
+foreach ($file in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe', 'uninstall.ps1')) {
     Remove-Item -LiteralPath (Join-Path $InstallDir $file) -Force
 }
 if (Test-Path -LiteralPath $InstallDir) {

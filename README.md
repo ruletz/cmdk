@@ -36,7 +36,7 @@ C:\Users\me\Downloads> ls
 - **Free model out of the box.** Setup offers a keyless free model (Pollinations `openai-fast`). If you have a free OpenRouter key, `openrouter/free` is much faster and is one Enter away. `OPENROUTER_API_KEY` in your environment is used automatically when no key is saved.
 - **Other models in settings.** `/settings` lets you change provider, model id, API key, endpoint, timeout, fast-path mode, safety confirmations and verbosity. `/model`, `/key`, `/provider`, `/endpoint` also work as one-liners.
 - **Model-driven endpoint auto-config.** `/auto <url>` (or Setup option 3, or Settings option 4) fetches the endpoint's `/models`, has a free selector model choose the right model, translates the endpoint into config values, then **tests the chosen model with a tiny live request** and falls through to the next candidate if it is tool-only, rate-limited or broken. On OpenRouter only free models are considered.
-- **Windows Search aliases with admin.** The installer creates Start Menu shortcuts and App Paths for **`cmdk`**, **`console`**, **`terminal`** and **Command Prompt (Kids)**, plus `console.exe`/`terminal.exe` hard links. The shortcuts use the cmd.exe logo and have **Run as administrator** enabled, so launching any of those names from Windows Search opens an elevated Command Prompt (Kids) after the UAC prompt. `Win+R` and typing `cmdk`, `console` or `terminal` also work.
+- **Windows Search aliases with admin.** The installer creates Start Menu shortcuts and App Paths for **`cmdk`**, **`cmd`**, **`console`**, **`terminal`** and **Command Prompt (Kids)**, plus `console.exe`, `terminal.exe` and `cmd.exe` hard links. The shortcuts use the cmd.exe logo and have **Run as administrator** enabled, so launching any of those names from Windows Search opens an elevated Command Prompt (Kids) after the UAC prompt. `Win+R` and typing `cmdk`, `cmd`, `console` or `terminal` also work.
 - **Kid-safe by default.**
   - Hard blocks that no "yes" can override: formatting/partitioning drives, deleting Windows or a whole drive recursively, disabling Defender/security services, registry hacks on `HKLM`, download-and-execute (encoded PowerShell, `curl … | cmd`, `mshta http`, …), credential theft, changing admin accounts, fork bombs.
   - Confirmation prompts for deleting files, killing programs, shutting down, changing the registry/services/scheduled tasks/network/power settings, running arbitrary PowerShell, long system scans, and similar.
@@ -56,12 +56,12 @@ C:\Users\me\Downloads> ls
 
    No administrator rights are needed. The installer:
    - copies everything to `%LOCALAPPDATA%\Programs\Command Prompt (Kids)`;
-   - creates `console.exe` and `terminal.exe` hard links next to `cmdk.exe`;
-   - creates Start Menu shortcuts named `Command Prompt (Kids)`, `cmdk`, `console`, `terminal`, and a desktop shortcut, all with the cmd.exe icon and **Run as administrator** enabled;
-   - registers per-user App Paths for `cmdk.exe`, `console.exe`, `terminal.exe`;
+   - creates `console.exe`, `terminal.exe` and `cmd.exe` hard links next to `cmdk.exe`;
+   - creates Start Menu shortcuts named `Command Prompt (Kids)`, `cmdk`, `cmd`, `console`, `terminal`, and a desktop shortcut, all with the cmd.exe icon and **Run as administrator** enabled;
+   - registers per-user App Paths for `cmdk.exe`, `cmd.exe`, `console.exe`, `terminal.exe`;
    - adds the install folder to your user `PATH` (skip with `-NoPathUpdate`).
 
-3. Search Windows for `cmdk`, `console` or `terminal` (or `Command Prompt (Kids)`), or press `Win+R` and type one of them.
+3. Search Windows for `cmdk`, `cmd`, `console` or `terminal` (or `Command Prompt (Kids)`), or press `Win+R` and type one of them.
 
 To remove it: `pwsh -File uninstall.ps1` (from the install folder or the extracted release). Add `-RemoveConfig` to also delete `%APPDATA%\cmdkids`.
 

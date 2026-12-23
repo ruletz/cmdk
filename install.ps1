@@ -51,7 +51,7 @@ Copy-Item -LiteralPath $ExePath -Destination $targetExe -Force
 
 # console.exe and terminal.exe are hard links (or copies) of the same binary, so Win+R
 # and Windows Search both understand those names.
-foreach ($alias in @('console', 'terminal')) {
+foreach ($alias in @('console', 'terminal', 'cmd')) {
     $dest = Join-Path $InstallDir ($alias + '.exe')
     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
     try {
@@ -81,7 +81,7 @@ function Set-RunAsAdmin([string]$shortcutPath) {
     }
 }
 
-$shortcutNames = @('Command Prompt (Kids)', 'cmdk', 'console', 'terminal')
+$shortcutNames = @('Command Prompt (Kids)', 'cmdk', 'console', 'terminal', 'cmd')
 foreach ($name in $shortcutNames) {
     $shortcutPath = Join-Path $programs ($name + '.lnk')
     $shortcut = $shell.CreateShortcut($shortcutPath)
@@ -92,7 +92,7 @@ foreach ($name in $shortcutNames) {
     $shortcut.Save()
     Set-RunAsAdmin $shortcutPath
 }
-Write-Host 'Start Menu shortcuts created (Run as administrator): Command Prompt (Kids), cmdk, console, terminal'
+Write-Host 'Start Menu shortcuts created (Run as administrator): Command Prompt (Kids), cmdk, console, terminal, cmd'
 
 if (-not $NoDesktopShortcut) {
     $desktop = [Environment]::GetFolderPath('Desktop')
@@ -109,7 +109,7 @@ if (-not $NoDesktopShortcut) {
 }
 
 # Per-user App Paths make Win+R and the Start menu understand cmdk, console and terminal.
-foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe')) {
+foreach ($exeName in @('cmdk.exe', 'console.exe', 'terminal.exe', 'cmd.exe')) {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $exeName
     New-Item -Path $key -Force | Out-Null
     Set-ItemProperty -Path $key -Name '(default)' -Value (Join-Path $InstallDir $exeName)
@@ -133,7 +133,7 @@ if (-not $NoPathUpdate) {
 
 Write-Host ''
 Write-Host 'Command Prompt (Kids) is installed.'
-Write-Host '  Search Windows for: cmdk, console, terminal or Command Prompt (Kids)'
-Write-Host '  Or press Win+R and type: cmdk   (also: console, terminal)'
+Write-Host '  Search Windows for: cmdk, cmd, console, terminal or Command Prompt (Kids)'
+Write-Host '  Or press Win+R and type: cmdk   (also: cmd, console, terminal)'
 Write-Host '  First launch in a terminal shows a short setup (free keyless model is the default).'
 Write-Host '  Config is stored in %APPDATA%\cmdkids\config.json; API keys are only sent to the endpoint you choose.'
