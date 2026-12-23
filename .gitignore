@@ -1,0 +1,21 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/dist/
+/release/
+*.log
+
+# local scratch (never commit)
+.device_*.tmp
+.oauth_*.tmp
+.token_a.tmp
+.browser-profile*/
+.cdp-eval.js
+.brave-auth.js
+.edge-cookies.db
+.copy-cookies.js

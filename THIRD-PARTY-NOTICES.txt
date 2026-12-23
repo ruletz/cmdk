@@ -1,0 +1,8 @@
+Command Prompt (Kids) is compiled with the Blood language toolchain (https://github.com/anomalyco/blood),
+which is distributed under the MIT License. Portions of the Blood standard library are compiled into cmdk.exe.
+
+Command Prompt (Kids) uses curl.exe (https://curl.se/) from Windows for HTTPS requests. curl.exe is not
+bundled with this project; it ships with Windows 10 1803+ and Windows 11.
+
+OpenRouter, Pollinations and any other model endpoints are third-party services with their own terms.
+This project is not affiliated with them.

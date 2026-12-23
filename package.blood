@@ -1,0 +1,5 @@
+Package {
+    name: "cmdkids"
+    version: "0.1.0"
+    entry: "cmdkids.main"
+}

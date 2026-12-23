@@ -1,0 +1,269 @@
+/// Small text helpers shared by the whole app. Everything here is pure.
+namespace cmdkids
+
+/// Escape a string for embedding inside a JSON string literal.
+pub fn json_escape(s: str) -> str {
+    let src: Vec<u8> = std.bytes.of_str(s)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for b in src {
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b < 32u8 {
+            out.push_byte(92u8)
+            out.push_byte(117u8)
+            out.push_byte(48u8)
+            out.push_byte(48u8)
+            out.push_byte(hex_digit(b >> 4u8))
+            out.push_byte(hex_digit(b & 15u8))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => "".clone(),
+    }
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+/// Cut a string to at most `max` bytes on a UTF-8 boundary, ending in a marker.
+pub fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let cut: u64 = s.floor_char_boundary(max)
+    let out: str = s[0..cut].clone()
+    out.push("...[truncated]")
+    out
+}
+
+/// Cut a string without adding a marker (used for prompt previews).
+pub fn clip_plain(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let cut: u64 = s.floor_char_boundary(max)
+    s[0..cut].clone()
+}
+
+/// Collapse CR/LF to spaces and trim.
+pub fn one_line(s: str) -> str {
+    let out: str = s.replace("\r", " ").replace("\n", " ")
+    out.trim().clone()
+}
+
+/// Lower-case, trimmed input with common trailing punctuation removed.
+pub fn normalize_input(s: str) -> str {
+    let low: str = std.text.lower(s.trim())
+    let out: str = low.trim_matches(" \t\r\n?!.,;:")
+    out.clone()
+}
+
+/// Strip polite wrappers such as "please", "can you", "could you".
+pub fn strip_politeness(s: str) -> str {
+    let out: str = s.trim().clone()
+    let prefixes: [str] = ["please ", "pls ", "can you ", "could you ", "would you ", "will you ", "i want to ", "i wanna ", "help me ", "cmdk ", "hey cmdk "]
+    loop {
+        let changed: bool = false
+        let low: str = std.text.lower(out)
+        for p in prefixes {
+            if low.starts_with(p) {
+                let next: str = out[p.len()..].trim().clone()
+                out = next
+                changed = true
+                break
+            }
+        }
+        if !changed { break }
+    }
+    let suffixes: [str] = [" please", " pls", " for me"]
+    loop {
+        let changed: bool = false
+        let low2: str = std.text.lower(out)
+        for suf in suffixes {
+            if low2.ends_with(suf) {
+                let n: u64 = out.len() - suf.len()
+                let next: str = out[0..n].trim().clone()
+                out = next
+                changed = true
+                break
+            }
+        }
+        if !changed { break }
+    }
+    out
+}
+
+/// Whether `s` has `word` as its first whitespace-delimited token.
+pub fn first_word_is(s: str, word: str) -> bool {
+    let t: str = s.trim_start()
+    if t.len() < word.len() { return false }
+    if !std.text.eq_ignore_ascii_case(t[0..word.len()], word) { return false }
+    if t.len() == word.len() { return true }
+    let b: u8 = t.byte(word.len())
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+/// Whether any word in `needles` occurs as a whole word in `s` (ASCII case-insensitive).
+pub fn has_word(s: str, word: str) -> bool {
+    let words: Vec<str> = std.text.split_whitespace(s)
+    for w in words {
+        if std.text.eq_ignore_ascii_case(w, word) { return true }
+    }
+    false
+}
+
+/// Whether `s` contains any of `needles` as a substring (case-insensitive).
+pub fn has_any(s: str, needles: [str]) -> bool {
+    let low: str = std.text.lower(s)
+    for n in needles {
+        if low.contains(n) { return true }
+    }
+    false
+}
+
+/// Whether `s` starts with any of `prefixes` (case-insensitive).
+pub fn starts_with_any(s: str, prefixes: [str]) -> bool {
+    let low: str = std.text.lower(s)
+    for p in prefixes {
+        if low.starts_with(p) { return true }
+    }
+    false
+}
+
+/// Whether `s` ends with any of `suffixes` (case-insensitive).
+pub fn ends_with_any(s: str, suffixes: [str]) -> bool {
+    let low: str = std.text.lower(s)
+    for x in suffixes {
+        if low.ends_with(x) { return true }
+    }
+    false
+}
+
+/// Trim whitespace and strip one pair of surrounding double quotes.
+pub fn unquote(s: str) -> str {
+    let t: str = s.trim().clone()
+    if t.len() >= 2u64 && t.byte(0u64) == 34u8 && t.byte(t.len() - 1u64) == 34u8 {
+        return t[1u64..(t.len() - 1u64)].clone()
+    }
+    t
+}
+
+/// Make a value safe to place inside double quotes in a cmd command line.
+pub fn sanitize_for_quotes(s: str) -> str {
+    let out: str = s.replace("\"", "'").replace("\r", " ").replace("\n", " ").replace("&", "and").replace("|", " ").replace("<", " ").replace(">", " ")
+    out.trim().clone()
+}
+
+/// First token of a string, trimmed of surrounding quotes.
+pub fn first_token(s: str) -> str {
+    let t: str = s.trim_start()
+    if t.len() == 0u64 { return "".clone() }
+    let quoted: bool = t.byte(0u64) == 34u8
+    let i: u64 = if quoted { 1u64 } else { 0u64 }
+    let start: u64 = i
+    while i < t.len() {
+        let b: u8 = t.byte(i)
+        if quoted {
+            if b == 34u8 { return t[start..i].clone() }
+        } else if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 {
+            return t[start..i].clone()
+        }
+        i = i + 1u64
+    }
+    t[start..i].clone()
+}
+
+/// Everything after the first token, trimmed.
+pub fn rest_after_first(s: str) -> str {
+    let t: str = s.trim_start()
+    let quoted: bool = t.len() > 0u64 && t.byte(0u64) == 34u8
+    let i: u64 = 0u64
+    if quoted {
+        i = 1u64
+        while i < t.len() && t.byte(i) != 34u8 { i = i + 1u64 }
+        if i < t.len() { i = i + 1u64 }
+    } else {
+        while i < t.len() && t.byte(i) != 32u8 && t.byte(i) != 9u8 { i = i + 1u64 }
+    }
+    t[i..].trim().clone()
+}
+
+/// Last whitespace-delimited token of a string.
+pub fn last_token(s: str) -> str {
+    let words: Vec<str> = std.text.split_whitespace(s)
+    if words.len() == 0u64 { return "".clone() }
+    words[words.len() - 1u64].clone()
+}
+
+/// First sentence/line of text, clipped. Used for compact UI labels.
+pub fn summary_line(s: str, max: u64) -> str {
+    let line: str = one_line(s)
+    clip(line, max)
+}
+
+/// Parse a decimal u64, answering 0 when malformed.
+pub fn parse_u64_or_zero(s: str) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+}
+
+/// Parse yes/no-ish replies. Returns 1 for yes, 0 for no, -1 for anything else.
+pub fn yes_no_value(s: str) -> i64 {
+    let t: str = normalize_input(s)
+    let yes: [str] = ["y", "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "do it", "run it", "go ahead", "go", "confirm", "correct", "please do", "si", "affirmative"]
+    let no: [str] = ["n", "no", "nope", "nah", "cancel", "stop", "abort", "dont", "don't", "do not", "never mind", "nevermind", "negative"]
+    for w in yes {
+        if t == w { return 1i64 }
+    }
+    for w in no {
+        if t == w { return 0i64 }
+    }
+    -1i64
+}
+
+/// Test whether a command contains a token as a whole word (case-insensitive).
+pub fn has_cmd_token(cmd: str, token: str) -> bool {
+    let words: Vec<str> = std.text.split_whitespace(std.text.lower(cmd))
+    for w in words {
+        let bare: str = w.trim_matches("\"'()")
+        if std.text.eq_ignore_ascii_case(bare, token) { return true }
+        if bare.starts_with(token) && bare.len() > token.len() && (bare.byte(token.len()) == 47u8 || bare.byte(token.len()) == 46u8) {
+            return true
+        }
+    }
+    false
+}
+
+/// Number of whitespace-separated words.
+pub fn word_count(s: str) -> u64 {
+    std.text.split_whitespace(s).len()
+}
+
+test "json_escape handles quotes, slashes and newlines" {
+    assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+}
+
+test "yes_no_value understands short answers" {
+    assert yes_no_value("Yes") == 1i64
+    assert yes_no_value(" y ") == 1i64
+    assert yes_no_value("nope") == 0i64
+    assert yes_no_value("Desktop") == -1i64
+}
+
+test "strip_politeness removes wrappers" {
+    assert strip_politeness("please list files for me") == "list files"
+    assert strip_politeness("Can you open notepad?") == "open notepad?"
+}
+
+test "first_token handles quotes" {
+    assert first_token("\"C:\\Program Files\\x.exe\" /a") == "C:\\Program Files\\x.exe"
+    assert rest_after_first("\"C:\\Program Files\\x.exe\" /a") == "/a"
+}

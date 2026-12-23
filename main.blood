@@ -1,0 +1,1349 @@
+/// Command Prompt (Kids) - a natural-language front end for cmd.exe.
+namespace cmdkids
+
+pub struct LineReader {
+    buf: std.bytes.Bytes,
+    pos: u64,
+    eof: bool,
+}
+
+pub struct Pending {
+    active: bool,
+    question: str,
+    choices: Vec<str>,
+    command: str,
+    yes_no: bool,
+}
+
+pub struct Cached {
+    command: str,
+    confidence: f64,
+}
+
+pub struct AppState {
+    cfg: Config,
+    config_path: str,
+    cwd: str,
+    history: Vec<ChatMsg>,
+    pending: Pending,
+    cache: Map<str, Cached>,
+    reader: LineReader,
+    interactive: bool,
+    one_shot: bool,
+    verbose: bool,
+    force_setup: bool,
+    open_settings: bool,
+    show_help: bool,
+    show_version: bool,
+    unknown_arg: str,
+    cli_command: str,
+    no_setup: bool,
+    last_exit: i32,
+}
+
+fn new_reader() -> LineReader {
+    LineReader { buf: std.bytes.Bytes.new(), pos: 0u64, eof: false }
+}
+
+fn new_pending() -> Pending {
+    Pending { active: false, question: "".clone(), choices: Vec.new(), command: "".clone(), yes_no: false }
+}
+
+// ---------------------------------------------------------------------------
+// Console IO
+// ---------------------------------------------------------------------------
+
+pub fn write_str(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+pub fn sayln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b: str = s.clone()
+    b.push("\n")
+    std.sys.Stdio.write_out(b)?
+}
+
+fn say_error(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("cmdk: ${s}")
+}
+
+fn write_command_output(output: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if output.len == 0u64 { return }
+    std.sys.Stdio.write_out(output)?
+    if output.byte(output.len() - 1u64) != 10u8 {
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+fn strip_cr(line: str) -> str {
+    if line.len > 0u64 && line.byte(line.len() - 1u64) == 13u8 {
+        return line[0..(line.len() - 1u64)].clone()
+    }
+    line.clone()
+}
+
+/// Read one line, buffering partial reads. Works interactively and with piped input.
+fn reader_line(mut reader: LineReader, prompt: str) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if prompt.len > 0u64 { std.sys.Stdio.write_out(prompt)? }
+    loop {
+        let n: u64 = reader.buf.len()
+        let i: u64 = reader.pos
+        while i < n && reader.buf.view_of()[i] != 10u8 {
+            i = i + 1u64
+        }
+        if i < n {
+            let raw: [u8] = reader.buf.view_of()[reader.pos..i]
+            let line: str = strip_cr(std.text.from_utf8_lossy(raw))
+            reader.pos = i + 1u64
+            if reader.pos >= n {
+                reader.buf.clear()
+                reader.pos = 0u64
+            }
+            return Option.Some(line)
+        }
+        if reader.eof {
+            if reader.pos < n {
+                let raw2: [u8] = reader.buf.view_of()[reader.pos..n]
+                let line2: str = strip_cr(std.text.from_utf8_lossy(raw2))
+                reader.buf.clear()
+                reader.pos = 0u64
+                return Option.Some(line2)
+            }
+            return Option.None
+        }
+        // Drop consumed bytes before reading more.
+        if reader.pos > 0u64 {
+            let tail: [u8] = reader.buf.view_of()[reader.pos..n]
+            let nb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(tail.len + 128u64)
+            nb.push_bytes(tail)
+            reader.buf = nb
+            reader.pos = 0u64
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        let got: u64 = std.sys.Stdio.read_in(mut chunk)?
+        if got == 0u64 {
+            reader.eof = true
+        } else {
+            reader.buf.push_bytes(chunk.view_of())
+        }
+    }
+}
+
+/// Read a line without echoing it when stdin is a real console; falls back to a normal line read.
+fn reader_secret(mut reader: LineReader, prompt: str) -> Option<str> needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let attempt: Result<std.bytes.Bytes, std.sys.IoError> = try std.sys.Tty.prompt_no_echo(prompt, 512u64)
+    match attempt {
+        Result.Ok(b) => {
+            let s: str = std.text.from_utf8_lossy(b.view_of()).trim().clone()
+            Option.Some(s)
+        },
+        Result.Err(_) => reader_line(mut reader, prompt)?,
+    }
+}
+
+/// Like reader_line, but treats an I/O or EOF condition as "no answer".
+fn ask_line(mut reader: LineReader, prompt: str) -> Option<str> needs { std.sys.Stdio } {
+    try { reader_line(mut reader, prompt)? } catch { std.sys.IoError { .. } => Option.None }
+}
+
+/// Like reader_secret, but treats an I/O or EOF condition as "no answer".
+fn ask_secret(mut reader: LineReader, prompt: str) -> Option<str> needs { std.sys.Stdio, std.sys.Tty } {
+    try { reader_secret(mut reader, prompt)? } catch { std.sys.IoError { .. } => Option.None }
+}
+// ---------------------------------------------------------------------------
+// State and CLI
+// ---------------------------------------------------------------------------
+
+fn initial_cwd() -> str needs { std.sys.Process, std.sys.Env } {
+    let c: std.sys.Command = std.sys.shell_command("cd")
+    c.stdout = std.sys.Stream.Capture
+    c.stderr = std.sys.Stream.Capture
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(c)?
+    } catch {
+        std.sys.IoError { .. } => return "C:\\".clone(),
+    }
+    let w: str = last_token_of_lines(out.stdout)
+    if w.len > 0u64 { return w }
+    "C:\\".clone()
+}
+
+fn last_token_of_lines(s: str) -> str {
+    let lines: Vec<str> = s.lines()
+    let i: u64 = lines.len()
+    while i > 0u64 {
+        let idx: u64 = i - 1u64
+        let l: str = lines[idx].trim().clone()
+        if l.len > 0u64 { return l }
+        i = idx
+    }
+    "".clone()
+}
+
+fn arg_count() -> u64 needs { std.sys.Env } {
+    let n: u64 = 0u64
+    loop {
+        match std.sys.Env.arg(n) {
+            .Some(_) => n = n + 1u64,
+            .None => break,
+        }
+    }
+    n
+}
+
+fn boot_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let cfg_path: str = default_config_path()
+    let model_ov: str = ""
+    let base_ov: str = ""
+    let key_ov: str = ""
+    let prov_ov: str = ""
+    let force_setup: bool = false
+    let open_settings: bool = false
+    let show_help: bool = false
+    let show_version: bool = false
+    let unknown: str = ""
+    let cli_cmd: str = ""
+    let one_shot: bool = false
+    let no_setup: bool = false
+    let verbose_flag: bool = false
+
+    let argc: u64 = arg_count()
+    let ai: u64 = 0u64
+    while ai < argc {
+        let a: str = std.sys.Env.arg(ai) ?? ""
+        if a == "/c" || a == "-c" || a == "--command" {
+            if ai + 1u64 < argc {
+                cli_cmd = std.sys.Env.arg(ai + 1u64) ?? ""
+                one_shot = true
+                ai = ai + 2u64
+            } else {
+                unknown = "missing text after ${a}"
+                ai = ai + 1u64
+            }
+            continue
+        }
+        if a == "--config" {
+            if ai + 1u64 < argc {
+                cfg_path = std.sys.Env.arg(ai + 1u64) ?? cfg_path
+                ai = ai + 2u64
+            } else {
+                unknown = "missing path after --config"
+                ai = ai + 1u64
+            }
+            continue
+        }
+        if a == "--model" {
+            if ai + 1u64 < argc { model_ov = std.sys.Env.arg(ai + 1u64) ?? ""; ai = ai + 2u64 } else { unknown = "missing id after --model"; ai = ai + 1u64 }
+            continue
+        }
+        if a == "--api-base" || a == "--endpoint" {
+            if ai + 1u64 < argc { base_ov = std.sys.Env.arg(ai + 1u64) ?? ""; ai = ai + 2u64 } else { unknown = "missing URL after ${a}"; ai = ai + 1u64 }
+            continue
+        }
+        if a == "--api-key" || a == "--key" {
+            if ai + 1u64 < argc { key_ov = std.sys.Env.arg(ai + 1u64) ?? ""; ai = ai + 2u64 } else { unknown = "missing key after ${a}"; ai = ai + 1u64 }
+            continue
+        }
+        if a == "--provider" {
+            if ai + 1u64 < argc { prov_ov = std.sys.Env.arg(ai + 1u64) ?? ""; ai = ai + 2u64 } else { unknown = "missing name after --provider"; ai = ai + 1u64 }
+            continue
+        }
+        if a == "--setup" || a == "/setup" { force_setup = true; ai = ai + 1u64; continue }
+        if a == "--settings" || a == "/settings" { open_settings = true; ai = ai + 1u64; continue }
+        if a == "--version" || a == "-v" || a == "/version" { show_version = true; ai = ai + 1u64; continue }
+        if a == "--help" || a == "-h" || a == "/?" || a == "/help" { show_help = true; ai = ai + 1u64; continue }
+        if a == "--no-setup" || a == "--yes" || a == "-y" { no_setup = true; ai = ai + 1u64; continue }
+        if a == "--verbose" { verbose_flag = true; ai = ai + 1u64; continue }
+        unknown = "unknown option '${a}' (try cmdk --help)"
+        ai = ai + 1u64
+    }
+
+    let loaded: Option<Config> = load_config(cfg_path)
+    let had_file: bool = loaded is .Some(_)
+    let cfg: Config = loaded ?? default_config()
+
+    if prov_ov.len > 0u64 {
+        let p: Provider = provider_from_name(prov_ov)
+        cfg.provider = p
+        if p is Provider.Pollinations {
+            cfg.api_base = POLLINATIONS_CHAT.clone()
+            cfg.model = POLLINATIONS_MODEL.clone()
+            cfg.key_env = "".clone()
+        } else if p is Provider.OpenRouter {
+            cfg.api_base = OPENROUTER_BASE.clone()
+            cfg.key_env = "OPENROUTER_API_KEY".clone()
+            cfg.model = OPENROUTER_MODEL.clone()
+        } else if p is Provider.NoneSet {
+            cfg.api_base = "".clone()
+            cfg.model = "".clone()
+            cfg.key_env = "".clone()
+        }
+    }
+    if base_ov.len > 0u64 {
+        cfg.api_base = normalize_base_url(base_ov)
+        if cfg.provider is Provider.Pollinations || cfg.provider is Provider.NoneSet {
+            cfg.provider = Provider.Custom
+            if cfg.model == POLLINATIONS_MODEL || cfg.model.len == 0u64 { cfg.model = "".clone() }
+        }
+        if cfg.provider is Provider.OpenRouter && std.text.lower(base_ov).contains("openrouter.ai") {
+            cfg.api_base = normalize_base_url(base_ov)
+        }
+    }
+    if model_ov.len > 0u64 { cfg.model = model_ov.trim().clone() }
+    if key_ov.len > 0u64 { cfg.api_key = key_ov.trim().clone() }
+    if verbose_flag { cfg.verbose = true }
+    let cli_setup: bool = model_ov.len > 0u64 || base_ov.len > 0u64 || key_ov.len > 0u64 || prov_ov.len > 0u64
+    cfg.setup_done = (had_file && cfg.setup_done) || cli_setup || no_setup
+    let vv: bool = cfg.verbose
+
+    let force_tty: bool = match std.sys.Env.var("CMDKIDS_FORCE_INTERACTIVE") {
+        .Some(v) => v.trim() == "1" || std.text.eq_ignore_ascii_case(v.trim(), "true"),
+        .None => false,
+    }
+    let interactive: bool = (force_tty || (std.sys.Stdio.is_tty(0i32) && std.sys.Stdio.is_tty(1i32))) && !one_shot
+    AppState {
+        cfg,
+        config_path: cfg_path,
+        cwd: initial_cwd(),
+        history: Vec.new(),
+        pending: new_pending(),
+        cache: Map.new(),
+        reader: new_reader(),
+        interactive,
+        one_shot,
+        verbose: vv,
+        force_setup,
+        open_settings,
+        show_help,
+        show_version,
+        unknown_arg: unknown,
+        cli_command: cli_cmd,
+        no_setup,
+        last_exit: 0i32,
+    }
+}
+
+fn persist_cfg(st: AppState) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let ok: bool = try {
+        save_config(st.config_path, st.cfg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("cmdk: could not save settings to ${st.config_path}")
+    }
+    ok
+}
+
+// ---------------------------------------------------------------------------
+// Config display helpers
+// ---------------------------------------------------------------------------
+
+fn key_status(cfg: Config) -> str needs { std.sys.Env } {
+    if cfg.provider is Provider.NoneSet { return "not used (AI off)" }
+    if cfg.api_key.trim().len > 0u64 { return "saved in config" }
+    if cfg.key_env.trim().len > 0u64 {
+        match std.sys.Env.var(cfg.key_env.trim()) {
+            .Some(v) => if v.trim().len > 0u64 { return "from environment variable ${cfg.key_env.trim()}" },
+            .None => (),
+        }
+    }
+    if cfg.provider is Provider.Pollinations { return "not needed (keyless free endpoint)" }
+    "not set".clone()
+}
+
+fn onoff(b: bool) -> str {
+    if b { "on".clone() } else { "off".clone() }
+}
+
+fn config_text(st: AppState) -> str needs { std.sys.Env } {
+    let endpoint: str = if st.cfg.provider is Provider.NoneSet { "(none)".clone() } else { chat_url(st.cfg) }
+    let model: str = if st.cfg.model.len > 0u64 { st.cfg.model.clone() } else { "(none)".clone() }
+    let lines: Vec<str> = [
+        "Settings (saved in ${st.config_path}):",
+        "  AI: ${config_summary(st.cfg)}",
+        "  Provider: ${provider_label(st.cfg.provider)}",
+        "  Endpoint: ${endpoint}",
+        "  Model: ${model}",
+        "  API key: ${key_status(st.cfg)}",
+        "  Fast path (raw commands + instant intents): ${onoff(st.cfg.direct_commands)}",
+        "  Safety confirmations: ${onoff(st.cfg.confirm_risky)}",
+        "  Command timeout: ${st.cfg.timeout_secs}s",
+        "  Max answer tokens: ${st.cfg.max_tokens}",
+        "  Verbose: ${onoff(st.verbose)}",
+    ]
+    std.text.join(lines, "\n")
+}
+
+fn print_config(st: AppState) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    sayln(config_text(st))?
+}
+
+fn banner_text(st: AppState) -> str {
+    let lines: Vec<str> = [
+        "Command Prompt (Kids) ${APP_VERSION} - talk to cmd.exe in plain English.",
+        "AI: ${config_summary(st.cfg)}",
+        "Type a request like 'show me the biggest files here', or any cmd command like dir.",
+        "/help for cmdk commands, /settings for models and keys, exit to quit.",
+    ]
+    std.text.join(lines, "\n")
+}
+
+fn help_text() -> str {
+    let lines: Vec<str> = [
+        "Command Prompt (Kids) ${APP_VERSION}",
+        "",
+        "Just type what you want. Examples:",
+        "  list files                          -> dir (instant, no AI)",
+        "  open notepad                        -> start \"\" notepad (instant)",
+        "  show me the biggest files here      -> translated by the AI, then run in cmd.exe",
+        "  delete all temp files in this folder-> the AI asks a short question first",
+        "  what did that error mean?           -> the AI reads the real cmd output from the last turn",
+        "  dir /a                              -> literal cmd commands run immediately",
+        "",
+        "cmdk commands:",
+        "  /help                     this help",
+        "  /settings                 change model, key, endpoint, timeout and safety",
+        "  /setup                    run the setup helper again",
+        "  /model [id]               show or set the model id",
+        "  /key [key|clear]          show, set or clear the saved API key",
+        "  /provider [pollinations|openrouter|custom|off]  switch provider preset",
+        "  /endpoint [url]           set a custom OpenAI-compatible API base URL",
+        "  /auto [url]               search an endpoint's /models and let a model pick the config",
+        "  /mode [fast|ai]           fast: raw commands + instant intents bypass AI; ai: everything to AI",
+        "  /timeout [secs]           command timeout (5-300)",
+        "  /verbose [on|off]         show the AI explanation when it gives one",
+        "  /config                   show current settings",
+        "  /reset                    forget the conversation and translation cache",
+        "  /cls                      clear the screen",
+        "  /version                  version",
+        "  exit | quit               leave Command Prompt (Kids)",
+        "",
+        "Command line:",
+        "  cmdk                      start interactive mode",
+        "  cmdk /c \"list files\"      one-shot: print only the command output",
+        "  cmdk --setup              setup on first run (also runs automatically in a terminal)",
+        "  cmdk --config PATH        use a different config file (or set CMDKIDS_CONFIG)",
+        "  cmdk --model ID --api-base URL --api-key KEY --provider NAME   temporary overrides",
+        "",
+        "Environment: OPENROUTER_API_KEY is used automatically for OpenRouter when no key is saved.",
+    ]
+    std.text.join(lines, "\n")
+}
+
+fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    sayln(help_text())?
+}
+
+// ---------------------------------------------------------------------------
+// History helpers
+// ---------------------------------------------------------------------------
+
+fn synth_run(command: str, confidence: f64) -> str {
+    "{\"action\":\"run\",\"confidence\":${confidence},\"command\":\"${json_escape(command)}\",\"question\":\"\",\"choices\":[],\"answer\":\"\"}"
+}
+
+fn synth_ask(question: str, choices: Vec<str>, command: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    b.push_str("{\"action\":\"ask\",\"confidence\":0.6,\"command\":\"")
+    b.push_str(json_escape(command))
+    b.push_str("\",\"question\":\"")
+    b.push_str(json_escape(question))
+    b.push_str("\",\"choices\":[")
+    for i in 0..choices.len() {
+        if i > 0u64 { b.push_byte(44u8) }
+        b.push_byte(34u8)
+        b.push_str(json_escape(choices[i]))
+        b.push_byte(34u8)
+    }
+    b.push_str("],\"answer\":\"\"}")
+    try { b.to_str()? } catch { std.Malformed { .. } => "{}".clone() }
+}
+
+fn synth_reply(kind: str, answer: str) -> str {
+    "{\"action\":\"${kind}\",\"confidence\":0.8,\"command\":\"\",\"question\":\"\",\"choices\":[],\"answer\":\"${json_escape(answer)}\"}"
+}
+
+fn add_history(mut st: AppState, role: str, content: str) {
+    st.history.push(ChatMsg { role: role.clone(), content: content.clone() })
+    retrim_history(mut st.history, st.cfg.max_history, st.cfg.max_context_chars)
+}
+
+fn add_ask_history(mut st: AppState, a: ModelAction) {
+    let cs: Vec<str> = if a.choices.len() > 0u64 { a.choices } else if ask_is_yes_no(a) { ["y".clone(), "n".clone()] } else { Vec.new() }
+    add_history(mut st, "assistant".clone(), synth_ask(a.question, cs, a.command))
+}
+
+// ---------------------------------------------------------------------------
+// Rendering a command result
+// ---------------------------------------------------------------------------
+
+fn show_result(st: AppState, res: RunResult, marker: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let show_marker: bool = st.interactive && !st.one_shot && marker.len > 0u64
+    if show_marker { sayln("${marker} ${res.command}")? }
+    if res.cleared { return }
+    if res.spawn_error.len > 0u64 {
+        say_error(res.spawn_error)
+        return
+    }
+    if res.timed_out {
+        sayln("[timed out after ${st.cfg.timeout_secs}s]")?
+    }
+    write_command_output(res.output)?
+    if res.exit_code != 0i32 {
+        if st.interactive && !st.one_shot {
+            sayln("[exit code ${res.exit_code}]")?
+        } else {
+            std.sys.Stdio.eprintln("cmdk: exit code ${res.exit_code}")
+        }
+    } else if st.interactive && !st.one_shot && res.output.trim().len == 0u64 && marker.len > 0u64 && !res.cd_changed {
+        sayln("[done]")?
+    }
+}
+
+fn apply_cwd(mut st: AppState, res: RunResult) {
+    if res.cd_changed { st.cwd = res.cwd.clone() }
+    st.last_exit = res.exit_code
+}
+
+fn cache_put(mut st: AppState, key: str, command: str) {
+    if st.cache.len() >= 64u64 {
+        let keys: [str] = st.cache.keys_view()
+        if keys.len() > 0u64 {
+            let _ = st.cache.remove(keys[0].clone())
+        }
+    }
+    st.cache.insert(key.clone(), Cached { command: command.clone(), confidence: 0.9f64 })
+}
+
+// ---------------------------------------------------------------------------
+// Main input processing
+// ---------------------------------------------------------------------------
+
+fn process_input(mut st: AppState, input: str, one_shot: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    let raw: str = input.trim().clone()
+    if raw.len == 0u64 { return }
+    let low: str = std.text.lower(raw)
+    if raw.starts_with("/") || low == "help" || low == "?" || low == "settings" || low == "setup" || low == "exit" || low == "quit" || low == ":q" {
+        let want_exit: bool = exec_app_command(mut st, raw, low)?
+        if want_exit { st.last_exit = 0i32 }
+        return
+    }
+    handle_natural(mut st, raw, one_shot)?
+}
+
+fn exec_app_command(mut st: AppState, raw: str, low: str) -> bool needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    if low == "exit" || low == "quit" || low == ":q" || low == "/exit" || low == "/quit" {
+        return true
+    }
+    if low == "help" || low == "?" || low == "/help" || low == "/?" {
+        print_help()?
+        return false
+    }
+    if low == "settings" || low == "/settings" {
+        settings_menu(mut st)?
+        return false
+    }
+    if low == "setup" || low == "/setup" {
+        setup_wizard(mut st, false)?
+        return false
+    }
+    if low == "/config" {
+        print_config(st)?
+        return false
+    }
+    if low == "/reset" || low == "/clear" || low == "/forget" {
+        st.history.clear()
+        st.pending.active = false
+        st.cache.clear()
+        sayln("Conversation cleared.")?
+        return false
+    }
+    if low == "/cls" || low == "/clear-screen" {
+        let res: RunResult = run_command("cls", st.cwd, st.cfg.timeout_secs)
+        show_result(st, res, "")?
+        return false
+    }
+    if low == "/version" {
+        sayln("Command Prompt (Kids) ${APP_VERSION} (written in Blood)")?
+        return false
+    }
+    if low == "/verbose" || low.starts_with("/verbose ") {
+        let arg: str = if low.len > 8u64 { low[8u64..].trim().clone() } else { "".clone() }
+        if arg == "on" || arg == "true" { st.verbose = true; st.cfg.verbose = true } else if arg == "off" || arg == "false" { st.verbose = false; st.cfg.verbose = false } else { st.verbose = !st.verbose; st.cfg.verbose = st.verbose }
+        let _ = persist_cfg(st)
+        sayln("Verbose is ${onoff(st.verbose)}.")?
+        return false
+    }
+    if low == "/model" || low.starts_with("/model ") {
+        let arg: str = if low.len > 6u64 { raw[6u64..].trim().clone() } else { "".clone() }
+        if arg.len == 0u64 {
+            if st.cfg.provider is Provider.NoneSet { sayln("AI is off. Use /provider pollinations to turn it on.")? } else { sayln("Model: ${st.cfg.model} (${provider_label(st.cfg.provider)})")? }
+            return false
+        }
+        st.cfg.model = arg
+        if st.cfg.provider is Provider.NoneSet {
+            st.cfg.provider = Provider.Pollinations
+            st.cfg.api_base = POLLINATIONS_CHAT.clone()
+            st.cfg.key_env = "".clone()
+        }
+        let _ = persist_cfg(st)
+        sayln("Model set to ${st.cfg.model}.")?
+        return false
+    }
+    if low == "/key" || low.starts_with("/key ") {
+        let arg: str = if raw.len > 4u64 { raw[4u64..].trim().clone() } else { "".clone() }
+        if arg.len == 0u64 {
+            let ks: str = key_status(st.cfg)
+            sayln("API key: ${ks}")?
+            return false
+        }
+        if std.text.eq_ignore_ascii_case(arg, "clear") || std.text.eq_ignore_ascii_case(arg, "none") {
+            st.cfg.api_key = "".clone()
+            let _ = persist_cfg(st)
+            let env_note: str = if st.cfg.key_env.len > 0u64 { " Environment variable ${st.cfg.key_env} will be used if set.".clone() } else { "".clone() }
+            sayln("Saved API key cleared.${env_note}")?
+            return false
+        }
+        st.cfg.api_key = arg
+        let _ = persist_cfg(st)
+        sayln("API key saved in ${st.config_path}.")?
+        return false
+    }
+    if low == "/provider" || low.starts_with("/provider ") {
+        let arg: str = if low.len > 9u64 { low[9u64..].trim().clone() } else { "".clone() }
+        if arg.len == 0u64 {
+            sayln("Provider: ${provider_label(st.cfg.provider)}")?
+            return false
+        }
+        let p: Provider = provider_from_name(arg)
+        if arg == "custom" || arg == "openai" || arg == "openai-compatible" {
+            sayln("For a custom endpoint use: /endpoint <url>  then  /model <id>  (or /auto <url> to auto-detect).")?
+            return false
+        }
+        apply_provider(mut st, p)
+        let _ = persist_cfg(st)
+        sayln("Provider set to ${provider_label(st.cfg.provider)}. AI: ${config_summary(st.cfg)}")?
+        return false
+    }
+    if low == "/endpoint" || low.starts_with("/endpoint ") {
+        let arg: str = if raw.len > 9u64 { raw[9u64..].trim().clone() } else { "".clone() }
+        if arg.len == 0u64 {
+            if st.cfg.provider is Provider.NoneSet { sayln("AI is off.")? } else { sayln("Endpoint: ${chat_url(st.cfg)}")? }
+            return false
+        }
+        let base: str = normalize_base_url(arg)
+        st.cfg.provider = if std.text.lower(base).contains("openrouter.ai") { Provider.OpenRouter } else { Provider.Custom }
+        st.cfg.api_base = base.clone()
+        st.cfg.key_env = if st.cfg.provider is Provider.OpenRouter { "OPENROUTER_API_KEY".clone() } else { "".clone() }
+        if st.cfg.model.len == 0u64 || st.cfg.model == POLLINATIONS_MODEL || st.cfg.model == OPENROUTER_MODEL {
+            sayln("Endpoint set to ${base}. Now set the model with /model <id>, or run /auto <url> next time.")?
+        } else {
+            sayln("Endpoint set to ${base}. Model is still ${st.cfg.model}; change it with /model <id> if needed.")?
+        }
+        let _ = persist_cfg(st)
+        return false
+    }
+    if low == "/auto" || low.starts_with("/auto ") {
+        let arg: str = if raw.len > 5u64 { raw[5u64..].trim().clone() } else { "".clone() }
+        let url: str = if arg.len > 0u64 {
+            arg
+        } else {
+            let u: str = ask_line(mut st.reader, "Endpoint URL: ") ?? ""
+            u.trim().clone()
+        }
+        if url.len == 0u64 { sayln("No endpoint URL given.")?; return false }
+        let kp: str = if st.cfg.provider is Provider.Pollinations && !std.text.lower(url).contains("openrouter.ai") { "API key (optional, Enter for none): ".clone() } else { "API key (optional, Enter to keep/use env): ".clone() }
+        let key_in: str = ask_secret(mut st.reader, kp) ?? ""
+        auto_detect_flow(mut st, url, key_in)?
+        return false
+    }
+    if low == "/mode" || low.starts_with("/mode ") {
+        let arg: str = if low.len > 5u64 { low[5u64..].trim().clone() } else { "".clone() }
+        if arg == "fast" || arg == "on" { st.cfg.direct_commands = true } else if arg == "ai" || arg == "off" { st.cfg.direct_commands = false } else if arg == "toggle" { st.cfg.direct_commands = !st.cfg.direct_commands }
+        if arg.len == 0u64 {
+            sayln("Fast path is ${onoff(st.cfg.direct_commands)}. Use /mode fast or /mode ai.")?
+        } else {
+            let _ = persist_cfg(st)
+            let extra: str = if st.cfg.direct_commands { "".clone() } else { " Everything except cmdk commands now goes to the AI.".clone() }
+            sayln("Fast path is ${onoff(st.cfg.direct_commands)}.${extra}")?
+        }
+        return false
+    }
+    if low == "/timeout" || low.starts_with("/timeout ") {
+        let arg: str = if low.len > 8u64 { low[8u64..].trim().clone() } else { "".clone() }
+        if arg.len == 0u64 {
+            sayln("Command timeout is ${st.cfg.timeout_secs}s.")?
+            return false
+        }
+        let n: u64 = parse_u64_or_zero(arg)
+        if n < 5u64 || n > 300u64 {
+            sayln("Timeout must be between 5 and 300 seconds.")?
+            return false
+        }
+        st.cfg.timeout_secs = n
+        let _ = persist_cfg(st)
+        sayln("Command timeout set to ${n}s.")?
+        return false
+    }
+
+    if low == "/cache" || low == "/cache clear" {
+        st.cache.clear()
+        sayln("Translation cache cleared.")?
+        return false
+    }
+    if low == "/history" {
+        sayln("Conversation has ${st.history.len()} message(s).")?
+        return false
+    }
+    sayln("Unknown cmdk command '${raw}'. Try /help.")?
+    false
+}
+
+
+// ---------------------------------------------------------------------------
+// Provider settings, auto-detect and settings menu
+// ---------------------------------------------------------------------------
+
+fn apply_provider(mut st: AppState, p: Provider) {
+    st.cfg.provider = p
+    st.cfg.setup_done = true
+    if p is Provider.Pollinations {
+        st.cfg.api_base = POLLINATIONS_CHAT.clone()
+        st.cfg.model = POLLINATIONS_MODEL.clone()
+        st.cfg.key_env = "".clone()
+    } else if p is Provider.OpenRouter {
+        st.cfg.api_base = OPENROUTER_BASE.clone()
+        st.cfg.model = OPENROUTER_MODEL.clone()
+        st.cfg.key_env = "OPENROUTER_API_KEY".clone()
+    } else if p is Provider.NoneSet {
+        st.cfg.api_base = "".clone()
+        st.cfg.model = "".clone()
+        st.cfg.key_env = "".clone()
+    }
+}
+
+fn apply_discovery(mut st: AppState, move d: DiscoverResult, key: str) {
+    st.cfg.provider = d.provider
+    st.cfg.api_base = d.api_base
+    st.cfg.model = d.model
+    st.cfg.api_key = key.trim().clone()
+    st.cfg.key_env = if d.provider is Provider.OpenRouter { "OPENROUTER_API_KEY".clone() } else { "".clone() }
+    st.cfg.setup_done = true
+}
+
+fn confirm_yes(prompt: str, mut st: AppState, default_yes: bool) -> bool needs { std.sys.Stdio } {
+    let ans_opt: Option<str> = ask_line(mut st.reader, prompt)
+    let .Some(ans) = ans_opt else { return default_yes }
+    let t: str = normalize_input(ans)
+    if t.len == 0u64 { return default_yes }
+    return yes_no_value(t) == 1i64
+}
+
+fn auto_detect_flow(mut st: AppState, url: str, key: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    sayln("Searching the endpoint's /models list and asking a free model to pick the right config...")?
+    let d: DiscoverResult = discover_endpoint(url, key, st.cfg)
+    if !d.ok {
+        sayln("Auto-detect failed: ${d.error}")?
+        return
+    }
+    sayln("Found a config:")?
+    sayln("  Provider: ${provider_label(d.provider)}")?
+    sayln("  API base: ${d.api_base}")?
+    sayln("  Model:    ${d.model}")?
+    sayln("  Why:      ${d.reason}")?
+    let save_it: bool = confirm_yes("Save this configuration? [Y/n]: ", mut st, true)
+    if save_it {
+        apply_discovery(mut st, move d, key)
+        if persist_cfg(st) {
+            sayln("Saved. AI: ${config_summary(st.cfg)}")?
+        }
+    } else {
+        sayln("Not saved.")?
+    }
+}
+
+fn setup_wizard(mut st: AppState, first_run: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    sayln("")?
+    let mode_name: str = if first_run { "first-time setup".clone() } else { "setup".clone() }
+    sayln("Command Prompt (Kids) - ${mode_name}")?
+    sayln("Choose how cmdk should understand plain English:")?
+    sayln("  [1] Free & keyless  - Pollinations openai-fast. No account, works right away (a few seconds per request).")?
+    sayln("  [2] OpenRouter free - openrouter/free. Needs a free API key, or OPENROUTER_API_KEY in your environment (fast).")?
+    sayln("  [3] Auto-configure  - give any OpenAI-compatible endpoint URL and optional key; a model reads /models and picks the config.")?
+    sayln("  [4] Raw commands only - no AI. Use cmd commands and instant intents only.")?
+    sayln("  [5] Keep current settings")?
+    let env_key: str = std.sys.Env.var("OPENROUTER_API_KEY") ?? ""
+    if env_key.trim().len > 0u64 { sayln("  (OPENROUTER_API_KEY is set in your environment.)")? }
+    let def: str = if first_run { "1" } else { "5" }
+    let choice_opt: Option<str> = ask_line(mut st.reader, "Choice [${def}]: ")
+    let .Some(ch_raw) = choice_opt else { return }
+    let ch: str = normalize_input(ch_raw)
+    let choice: str = if ch.len == 0u64 { def.clone() } else { ch }
+    let saved: bool = false
+    if choice == "1" {
+        apply_provider(mut st, Provider.Pollinations)
+        saved = persist_cfg(st)
+        if saved { sayln("Using the keyless free model: ${st.cfg.model}.")? }
+    } else if choice == "2" {
+        sayln("OpenRouter needs a free API key from https://openrouter.ai/keys.")?
+        let hint: str = if env_key.trim().len > 0u64 { "API key (press Enter to use OPENROUTER_API_KEY, or paste another): " } else { "API key (paste it, or press Enter to skip for now): " }
+        let typed: str = ask_secret(mut st.reader, hint) ?? ""
+        let key_use: str = if typed.trim().len > 0u64 { typed.trim().clone() } else { "".clone() }
+        let m_opt: Option<str> = ask_line(mut st.reader, "Model [${OPENROUTER_MODEL}]: ")
+        let m_raw: str = m_opt ?? ""
+        let model_use: str = if m_raw.trim().len > 0u64 { m_raw.trim().clone() } else { OPENROUTER_MODEL.clone() }
+        let c: Config = openrouter_config(key_use, model_use)
+        st.cfg.provider = c.provider
+        st.cfg.api_base = c.api_base
+        st.cfg.model = c.model
+        st.cfg.api_key = c.api_key
+        st.cfg.key_env = c.key_env
+        st.cfg.setup_done = true
+        saved = persist_cfg(st)
+        if saved {
+            if st.cfg.api_key.len == 0u64 && env_key.trim().len == 0u64 {
+                sayln("Saved, but there is no key yet. Add one with /key <key> or set OPENROUTER_API_KEY.")?
+            } else {
+                sayln("Using OpenRouter model: ${st.cfg.model}.")?
+            }
+        }
+    } else if choice == "3" {
+        let u_opt: Option<str> = ask_line(mut st.reader, "Endpoint URL (for example https://api.example.com/v1): ")
+        let u_raw: str = u_opt ?? ""
+        let url: str = u_raw.trim().clone()
+        if url.len == 0u64 {
+            sayln("No URL given. Keeping the current settings.")?
+        } else {
+            let k_opt: Option<str> = ask_secret(mut st.reader, "API key (optional, Enter for none): ")
+            let key: str = (k_opt ?? "").trim().clone()
+            sayln("Searching ${url} ...")?
+            let d: DiscoverResult = discover_endpoint(url, key, st.cfg)
+            if !d.ok {
+                sayln("Auto-detect failed: ${d.error}")?
+                let fb: bool = confirm_yes("Use the free keyless model instead? [Y/n]: ", mut st, true)
+                if fb {
+                    apply_provider(mut st, Provider.Pollinations)
+                    saved = persist_cfg(st)
+                    if saved { sayln("Using the keyless free model: ${st.cfg.model}.")? }
+                }
+            } else {
+                sayln("The selector model translated the endpoint into this config:")?
+                sayln("  Provider: ${provider_label(d.provider)}")?
+                sayln("  API base: ${d.api_base}")?
+                sayln("  Model:    ${d.model}")?
+                sayln("  Why:      ${d.reason}")?
+                let use_it: bool = confirm_yes("Save this configuration? [Y/n]: ", mut st, true)
+                if use_it {
+                    apply_discovery(mut st, move d, key)
+                    saved = persist_cfg(st)
+                    if saved { sayln("Saved. AI: ${config_summary(st.cfg)}")? }
+                } else {
+                    sayln("Not saved. Keeping the current settings.")?
+                }
+            }
+        }
+    } else if choice == "4" {
+        apply_provider(mut st, Provider.NoneSet)
+        saved = persist_cfg(st)
+        if saved { sayln("AI is off. cmd commands and instant intents still work; /setup turns AI back on.")? }
+    } else if choice == "5" {
+        sayln("Keeping current settings.")?
+    } else {
+        sayln("Unknown choice '${choice}'. Keeping current settings.")?
+    }
+
+    if saved && !(st.cfg.provider is Provider.NoneSet) {
+        let test_it: bool = confirm_yes("Test the AI connection now? [Y/n]: ", mut st, true)
+        if test_it {
+            let msgs: Vec<ChatMsg> = [ChatMsg { role: "user".clone(), content: "Reply with the single word OK.".clone() }]
+            let probe: RawCall = call_chat(st.cfg, msgs, 16u64)
+            if probe.ok {
+                sayln("Connection OK in ${probe.elapsed_ms} ms.")?
+            } else if st.cfg.provider is Provider.OpenRouter && (effective_key(st.cfg)).len() == 0u64 {
+                sayln("Not tested: no API key yet. Add one with /key <key> or set OPENROUTER_API_KEY.")?
+            } else {
+                sayln("Test failed: ${probe.error}")?
+                sayln("You can change models or endpoints in /settings.")?
+            }
+        }
+    }
+}
+
+fn settings_text(st: AppState) -> str needs { std.sys.Env } {
+    let model: str = if st.cfg.model.len > 0u64 { st.cfg.model.clone() } else { "(none)".clone() }
+    let lines: Vec<str> = [
+        "",
+        "Settings",
+        "--------",
+        config_text(st),
+        "",
+        "  1) Change model id (currently: ${model})",
+        "  2) Change or clear API key (currently: ${key_status(st.cfg)})",
+        "  3) Provider preset: Pollinations / OpenRouter / Custom / AI off",
+        "  4) Auto-detect an endpoint (model searches /models and translates the config)",
+        "  5) Toggle fast path (raw commands + instant intents bypass AI): ${onoff(st.cfg.direct_commands)}",
+        "  6) Toggle safety confirmations: ${onoff(st.cfg.confirm_risky)}",
+        "  7) Command timeout (${st.cfg.timeout_secs}s)",
+        "  8) Toggle verbose: ${onoff(st.verbose)}",
+        "  9) Reset conversation and cache",
+        "  Enter or b) Back (settings are saved as you change them)",
+    ]
+    std.text.join(lines, "\n")
+}
+
+fn settings_menu(mut st: AppState) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        sayln(settings_text(st))?
+        let c_opt: Option<str> = ask_line(mut st.reader, "Select [1-9, b]: ")
+        let .Some(c_raw) = c_opt else { return }
+        let c: str = normalize_input(c_raw)
+        if c.len == 0u64 || c == "b" || c == "back" || c == "q" || c == "0" { return }
+        if c == "1" {
+            let m_opt: Option<str> = ask_line(mut st.reader, "New model id (Enter to keep ${st.cfg.model}): ")
+            let m: str = (m_opt ?? "").trim().clone()
+            if m.len > 0u64 {
+                st.cfg.model = m
+                if st.cfg.provider is Provider.NoneSet {
+                    st.cfg.provider = Provider.Custom
+                    if st.cfg.api_base.len == 0u64 { sayln("Enter the endpoint URL next (option 3) or with /endpoint.")? }
+                }
+                if persist_cfg(st) { sayln("Model set to ${st.cfg.model}.")? }
+            }
+        } else if c == "2" {
+            sayln("Current key: ${key_status(st.cfg)}")?
+            let k_opt: Option<str> = ask_secret(mut st.reader, "New API key (Enter to keep, '-' to clear): ")
+            let k: str = (k_opt ?? "").trim().clone()
+            if k == "-" || std.text.eq_ignore_ascii_case(k, "clear") {
+                st.cfg.api_key = "".clone()
+                if persist_cfg(st) { sayln("Saved API key cleared.")? }
+            } else if k.len > 0u64 {
+                st.cfg.api_key = k
+                if persist_cfg(st) { sayln("API key saved in ${st.config_path}.")? }
+            }
+        } else if c == "3" {
+            sayln("Provider presets:")?
+            sayln("  [1] Pollinations - free, keyless (openai-fast)")?
+            sayln("  [2] OpenRouter   - free models, needs API key (openrouter/free)")?
+            sayln("  [3] Custom       - OpenAI-compatible endpoint (asks URL, model, key)")?
+            sayln("  [4] AI off       - raw commands and instant intents only")?
+            let p_opt: Option<str> = ask_line(mut st.reader, "Provider [1-4] (Enter to cancel): ")
+            let p: str = normalize_input(p_opt ?? "")
+            if p == "1" {
+                apply_provider(mut st, Provider.Pollinations)
+                if persist_cfg(st) { sayln("Provider set to Pollinations, model ${st.cfg.model}.")? }
+            } else if p == "2" {
+                apply_provider(mut st, Provider.OpenRouter)
+                if persist_cfg(st) { sayln("Provider set to OpenRouter, model ${st.cfg.model}. Set a key with option 2 if needed.")? }
+            } else if p == "3" {
+                let u_opt: Option<str> = ask_line(mut st.reader, "API base URL (for example https://api.example.com/v1): ")
+                let u: str = (u_opt ?? "").trim().clone()
+                if u.len == 0u64 { sayln("Cancelled.")?; continue }
+                let m_opt2: Option<str> = ask_line(mut st.reader, "Model id: ")
+                let m2: str = (m_opt2 ?? "").trim().clone()
+                if m2.len == 0u64 { sayln("Cancelled: a model id is required.")?; continue }
+                let k_opt2: Option<str> = ask_secret(mut st.reader, "API key (optional, Enter for none): ")
+                let k2: str = (k_opt2 ?? "").trim().clone()
+                let base: str = normalize_base_url(u)
+                st.cfg.provider = if std.text.lower(base).contains("openrouter.ai") { Provider.OpenRouter } else { Provider.Custom }
+                st.cfg.api_base = base
+                st.cfg.model = m2
+                st.cfg.api_key = k2
+                st.cfg.key_env = if st.cfg.provider is Provider.OpenRouter { "OPENROUTER_API_KEY".clone() } else { "".clone() }
+                if persist_cfg(st) { sayln("Custom endpoint saved: ${st.cfg.model} at ${chat_url(st.cfg)}")? }
+            } else if p == "4" {
+                apply_provider(mut st, Provider.NoneSet)
+                if persist_cfg(st) { sayln("AI is off.")? }
+            }
+        } else if c == "4" {
+            let u_opt: Option<str> = ask_line(mut st.reader, "Endpoint URL: ")
+            let u: str = (u_opt ?? "").trim().clone()
+            if u.len == 0u64 { sayln("Cancelled.")?; continue }
+            let k_opt: Option<str> = ask_secret(mut st.reader, "API key (optional, Enter for none/env): ")
+            let key_in: str = (k_opt ?? "").trim().clone()
+            auto_detect_flow(mut st, u, key_in)?
+        } else if c == "5" {
+            st.cfg.direct_commands = !st.cfg.direct_commands
+            if persist_cfg(st) { sayln("Fast path is now ${onoff(st.cfg.direct_commands)}.")? }
+        } else if c == "6" {
+            st.cfg.confirm_risky = !st.cfg.confirm_risky
+            if persist_cfg(st) {
+                if st.cfg.confirm_risky { sayln("Safety confirmations are on (recommended for kids).")? } else { sayln("Safety confirmations are off. Hard blocks still apply.")? }
+            }
+        } else if c == "7" {
+            let t_opt: Option<str> = ask_line(mut st.reader, "Command timeout in seconds [${st.cfg.timeout_secs}]: ")
+            let t: str = (t_opt ?? "").trim().clone()
+            if t.len > 0u64 {
+                let n: u64 = parse_u64_or_zero(t)
+                if n >= 5u64 && n <= 300u64 {
+                    st.cfg.timeout_secs = n
+                    if persist_cfg(st) { sayln("Timeout set to ${n}s.")? }
+                } else {
+                    sayln("Timeout must be between 5 and 300 seconds.")?
+                }
+            }
+        } else if c == "8" {
+            st.verbose = !st.verbose
+            st.cfg.verbose = st.verbose
+            if persist_cfg(st) { sayln("Verbose is now ${onoff(st.verbose)}.")? }
+        } else if c == "9" {
+            st.history.clear()
+            st.cache.clear()
+            st.pending.active = false
+            sayln("Conversation and translation cache cleared.")?
+        } else {
+            sayln("Unknown choice. Enter 1-9 or b.")?
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Natural-language turn: pending answers, fast path, AI, cache
+// ---------------------------------------------------------------------------
+
+fn normalize_cache_key(s: str) -> str {
+    std.text.lower(s.trim()).clone()
+}
+
+fn run_fast_resolution(mut st: AppState, res: Resolution) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    let risk: Risk = classify_risk(res.command)
+    if risk.level is RiskLevel.Block {
+        if st.interactive && !st.one_shot { sayln("[blocked] ${res.command}")? }
+        say_error("I can't run that: ${risk.reason}")
+        add_history(mut st, "user".clone(), "[user asked for a raw/fast command: ${res.command}]")
+        add_history(mut st, "assistant".clone(), synth_reply("none", "I can't run that: ${risk.reason}."))
+        st.last_exit = 1i32
+        return
+    }
+    if risk.level is RiskLevel.Confirm && st.cfg.confirm_risky {
+        let q: str = "Safety check: ${risk.reason}. Run it? (y/n)"
+        if st.interactive && !st.one_shot { sayln("[check] ${res.command}")? }
+        sayln("Safety check: ${risk.reason}.")?
+        sayln("  ${res.command}")?
+        let yn_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+        let yn: i64 = if yn_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
+        if yn == 1i64 {
+            let r2: Resolution = res
+            execute_resolution(mut st, r2, "confirmed")?
+        } else {
+            sayln("Cancelled.")?
+            st.last_exit = 0i32
+        }
+        return
+    }
+    execute_resolution(mut st, res, "")?
+}
+
+fn execute_resolution(mut st: AppState, res: Resolution, marker_override: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let marker: str = if marker_override.len > 0u64 {
+        marker_override
+    } else {
+        match res.source {
+            ResolutionSource.RawExact => "".clone(),
+            ResolutionSource.RawAlias => "[alias]".clone(),
+            ResolutionSource.Instant => "[fast]".clone(),
+            _ => "[cmd]".clone(),
+        }
+    }
+    let run: RunResult = run_command(res.command, st.cwd, st.cfg.timeout_secs)
+    // Keep history coherent so follow-up questions can refer to what just happened.
+    if res.source is ResolutionSource.RawExact {
+        add_history(mut st, "user".clone(), "[user ran this cmd command directly] ${res.command}")
+    } else {
+        add_history(mut st, "user".clone(), "[user request handled by the fast path] ${res.command}")
+    }
+    add_history(mut st, "assistant".clone(), synth_run(res.command, 0.99f64))
+    apply_cwd(mut st, run)
+    show_result(st, run, marker)?
+    add_history(mut st, "user".clone(), run.context)
+}
+
+fn handle_natural(mut st: AppState, raw: str, one_shot: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    // 1) Resolve an answer to a pending yes/no question locally when possible.
+    if st.pending.active {
+        let yn: i64 = yes_no_value(raw)
+        if st.pending.yes_no && yn == 0i64 {
+            add_history(mut st, "user".clone(), raw)
+            add_history(mut st, "assistant".clone(), synth_reply("reply", "The user said no, so the action was cancelled."))
+            st.pending.active = false
+            sayln("Okay, cancelled.")?
+            st.last_exit = 0i32
+            return
+        }
+        if st.pending.yes_no && yn == 1i64 && st.pending.command.len > 0u64 {
+            let cmd: str = st.pending.command.clone()
+            st.pending.active = false
+            add_history(mut st, "user".clone(), raw)
+            add_history(mut st, "assistant".clone(), synth_run(cmd, 0.99f64))
+            let risk: Risk = classify_risk(cmd)
+            let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
+            apply_cwd(mut st, run)
+            show_result(st, run, if st.interactive && !st.one_shot { "[confirmed]" } else { "" })?
+            add_history(mut st, "user".clone(), run.context)
+            return
+        }
+        // Any other answer goes to the model together with the pending question in history.
+    }
+
+    // 2) Fast local paths: instant intents, cmd aliases, literal cmd commands.
+    //    While a question is pending, the next line is an answer to that question, so it goes to the model.
+    if !st.pending.active {
+        match resolve_fast(raw, st.cfg.direct_commands) {
+            .Some(res) => {
+                run_fast_resolution(mut st, res)?
+                return
+            },
+            .None => (),
+        }
+    }
+
+    // 3) AI middleman.
+    if st.cfg.provider is Provider.NoneSet {
+        if st.interactive && !st.one_shot { sayln("[off] ${raw}")? }
+        sayln("AI is off, so I can only run cmd commands and instant intents (for example: dir, list files, open notepad, show my ip).")?
+        sayln("Turn AI on with /setup or /provider pollinations.")?
+        st.last_exit = 1i32
+        return
+    }
+
+    let cache_key: str = normalize_cache_key(raw)
+    let was_pending: bool = st.pending.active
+    add_history(mut st, "user".clone(), raw)
+
+    // 3a) Session translation cache: exact repeats of a safe, already-translated intent are instant.
+    if !was_pending && st.cfg.direct_commands {
+        let hit: Option<Cached> = st.cache.lookup(cache_key.clone())
+        match hit {
+            .Some(c) => {
+                st.pending.active = false
+                add_history(mut st, "assistant".clone(), synth_run(c.command, c.confidence))
+                let run: RunResult = run_command(c.command, st.cwd, st.cfg.timeout_secs)
+                apply_cwd(mut st, run)
+                show_result(st, run, if st.interactive && !st.one_shot { "[cache]" } else { "" })?
+                add_history(mut st, "user".clone(), run.context)
+                return
+            },
+            .None => (),
+        }
+    }
+
+    // 3b) Ask the configured model.
+    let call: ModelCall = ask_model(st.cfg, st.cwd, st.history)
+    if !call.ok {
+        // Remove the failed user turn so a retry does not duplicate it.
+        let popped: Option<ChatMsg> = try { Option.Some(st.history.pop()?) } catch { NotFound { .. } => Option.None }
+        let _ = popped
+        if one_shot { say_error(call.error) } else { say_error(call.error) }
+        st.last_exit = 1i32
+        return
+    }
+    let a: ModelAction = call.action
+    let kind: ActionKind = a.kind
+
+    if kind is ActionKind.Run {
+        let cmd: str = a.command.clone()
+        let risk: Risk = classify_risk(cmd)
+        if risk.level is RiskLevel.Block {
+            add_history(mut st, "assistant".clone(), synth_reply("none", "I can't run that: ${risk.reason}."))
+            if !one_shot && st.interactive { sayln("[ai ${call.elapsed_ms}ms] ${cmd}")? }
+            sayln("I can't do that: ${risk.reason}.")?
+            add_history(mut st, "user".clone(), "[blocked: ${risk.reason}]")
+            st.pending.active = false
+            st.last_exit = 1i32
+            return
+        }
+        if a.confidence < 0.65f64 {
+            // The model was not confident: turn its guess into a simple yes/no check.
+            let q: str = "Did you mean: ${cmd}? (y/n)"
+            let choices: Vec<str> = ["y".clone(), "n".clone()]
+            st.pending = Pending { active: true, question: q.clone(), choices: choices.clone(), command: cmd.clone(), yes_no: true }
+            add_history(mut st, "assistant".clone(), synth_ask(q.clone(), choices, cmd))
+            if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] not sure")? }
+            sayln("I'm not sure. Did you mean: ${cmd}?")?
+            if !one_shot {
+                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+                let yn: i64 = if ans_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
+                if yn == 1i64 {
+                    let yes_text: str = ans_opt ?? "y"
+                    st.pending.active = false
+                    add_history(mut st, "user".clone(), yes_text)
+                    add_history(mut st, "assistant".clone(), synth_run(cmd, 0.99f64))
+                    let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
+                    apply_cwd(mut st, run)
+                    show_result(st, run, if st.interactive { "[confirmed]" } else { "" })?
+                    add_history(mut st, "user".clone(), run.context)
+                } else {
+                    sayln("Cancelled.")?
+                    st.pending.active = false
+                }
+            }
+            return
+        }
+        if risk.level is RiskLevel.Confirm && st.cfg.confirm_risky {
+            let q: str = "Safety check: ${risk.reason}. Run this command? (y/n)"
+            let choices: Vec<str> = ["y".clone(), "n".clone()]
+            st.pending = Pending { active: true, question: q.clone(), choices, command: cmd.clone(), yes_no: true }
+            add_history(mut st, "assistant".clone(), synth_ask(q.clone(), ["y".clone(), "n".clone()], cmd))
+            if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] needs a safety check")? }
+            sayln("Safety check: ${risk.reason}.")?
+            sayln("  ${cmd}")?
+            if !one_shot {
+                let ans_opt: Option<str> = ask_line(mut st.reader, "Run it? (y/n): ")
+                let yn: i64 = if ans_opt is .Some(v) { yes_no_value(v) } else { -1i64 }
+                if yn == 1i64 {
+                    let yes_text: str = ans_opt ?? "y"
+                    st.pending.active = false
+                    add_history(mut st, "user".clone(), yes_text)
+                    add_history(mut st, "assistant".clone(), synth_run(cmd, 0.99f64))
+                    let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
+                    apply_cwd(mut st, run)
+                    show_result(st, run, if st.interactive { "[confirmed]" } else { "" })?
+                    add_history(mut st, "user".clone(), run.context)
+                } else {
+                    sayln("Cancelled.")?
+                    st.pending.active = false
+                }
+            }
+            return
+        }
+        // Safe and confident: run it now.
+        st.pending.active = false
+        add_history(mut st, "assistant".clone(), synth_run(cmd, a.confidence))
+        if st.verbose && a.answer.len > 0u64 { sayln(a.answer)? }
+        let marker: str = if st.interactive && !st.one_shot { "[ai ${call.elapsed_ms}ms]" } else { "" }
+        let run: RunResult = run_command(cmd, st.cwd, st.cfg.timeout_secs)
+        apply_cwd(mut st, run)
+        show_result(st, run, marker)?
+        add_history(mut st, "user".clone(), run.context)
+        if risk.level is RiskLevel.Safe {
+            cache_put(mut st, cache_key, cmd)
+        }
+        return
+    }
+
+    if kind is ActionKind.Ask {
+        let yn: bool = ask_is_yes_no(a)
+        let choices: Vec<str> = if a.choices.len() > 0u64 {
+            a.choices
+        } else if yn {
+            ["y".clone(), "n".clone()]
+        } else {
+            Vec.new()
+        }
+        st.pending = Pending { active: true, question: a.question.clone(), choices: choices.clone(), command: a.command.clone(), yes_no: yn }
+        add_ask_history(mut st, a)
+        if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms] asks")? }
+        sayln(a.question)?
+        if choices.len() > 0u64 {
+            let labels: Vec<str> = Vec.with_capacity(choices.len())
+            for i in 0..choices.len() {
+                labels.push("${choices[i]}")
+            }
+            let hint: str = std.text.join(labels, " / ")
+            sayln("Choices: ${hint}")?
+            if !one_shot {
+                sayln("(Answer in a few words, or press Enter to cancel.)")?
+            }
+        }
+        return
+    }
+
+    if kind is ActionKind.Reply {
+        st.pending.active = false
+        add_history(mut st, "assistant".clone(), synth_reply("reply", a.answer))
+        if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms]")? }
+        sayln(a.answer)?
+        st.last_exit = 0i32
+        return
+    }
+
+    // Refusal / none
+    st.pending.active = false
+    let msg: str = if a.answer.len > 0u64 { a.answer } else { "Sorry, I can't help with that.".clone() }
+    add_history(mut st, "assistant".clone(), synth_reply("none", msg))
+    if st.interactive && !st.one_shot { sayln("[ai ${call.elapsed_ms}ms]")? }
+    sayln(msg)?
+    st.last_exit = 1i32
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+fn run_app() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    let st: AppState = boot_state()
+    if st.show_version {
+        sayln("Command Prompt (Kids) ${APP_VERSION} (written in Blood)")?
+        return 0u8
+    }
+    if st.show_help {
+        print_help()?
+        return 0u8
+    }
+    if st.unknown_arg.len > 0u64 {
+        say_error(st.unknown_arg)
+        return 2u8
+    }
+
+    if st.one_shot {
+        process_input(mut st, st.cli_command.clone(), true)?
+        let code: i32 = st.last_exit
+        if code < 0i32 { return 1u8 }
+        return (code & 255i32).to_u8()
+    }
+
+    // Non-interactive stdin (pipes) with no usable config: use a sensible default without prompting.
+    let env_key: str = std.sys.Env.var("OPENROUTER_API_KEY") ?? ""
+    if !st.cfg.setup_done && !st.interactive {
+        if env_key.trim().len > 0u64 && !st.no_setup {
+            apply_provider(mut st, Provider.OpenRouter)
+        } else if !st.no_setup {
+            apply_provider(mut st, Provider.Pollinations)
+        } else {
+            apply_provider(mut st, Provider.NoneSet)
+        }
+        st.cfg.setup_done = true
+    }
+
+    if st.interactive && !st.no_setup && (st.force_setup || !st.cfg.setup_done) {
+        let first: bool = !st.cfg.setup_done
+        setup_wizard(mut st, first)?
+        st.cfg.setup_done = true
+        let _ = persist_cfg(st)
+    }
+
+    if st.open_settings {
+        settings_menu(mut st)?
+    }
+
+    if st.interactive {
+        // Set the console title; harmless if cmd.exe cannot do it.
+        let title: std.sys.Command = std.sys.shell_command("title Command Prompt (Kids)")
+        title.stdout = std.sys.Stream.Inherit
+        title.stderr = std.sys.Stream.Inherit
+        let _ = try std.sys.Process.run_status(title)
+        sayln(banner_text(st))?
+        sayln("")?
+    }
+
+    loop {
+        let prompt: str = if !st.interactive { "".clone() } else if st.pending.active { "answer> ".clone() } else { "${st.cwd}>" }
+        let line_opt: Option<str> = reader_line(mut st.reader, prompt)?
+        let .Some(line) = line_opt else { break }
+        process_input(mut st, line, false)?
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Clock } {
+    let code: u8 = try {
+        run_app()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cmdk: input/output error")
+            1u8
+        },
+    }
+    code
+}

@@ -1,0 +1,62 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+  Builds the Windows release zip and SHA256SUMS.txt in dist\.
+
+.PARAMETER SkipBuild
+  Package the existing cmdk.exe without rebuilding.
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = '',
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $pkg = Get-Content -LiteralPath (Join-Path $root 'package.blood') -Raw
+    if ($pkg -match 'version:\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw 'Could not read version from package.blood; pass -Version.'
+    }
+}
+
+if (-not $SkipBuild) {
+    & (Join-Path $PSScriptRoot 'build.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+}
+
+$exe = Join-Path $root 'cmdk.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "cmdk.exe was not found at $exe. Run scripts\build.ps1 first."
+}
+
+$name = "cmdkids-$Version-windows-x86_64"
+$dist = Join-Path $root 'dist'
+$stageRoot = Join-Path $dist 'stage'
+$stage = Join-Path $stageRoot $name
+$zip = Join-Path $dist ($name + '.zip')
+
+if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+$files = @('cmdk.exe', 'install.ps1', 'uninstall.ps1', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt')
+foreach ($file in $files) {
+    $src = Join-Path $root $file
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing release file: $src" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $stage $file) -Force
+}
+
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$sums = Join-Path $dist 'SHA256SUMS.txt'
+$line = $hash + '  ' + (Split-Path -Leaf $zip)
+Set-Content -LiteralPath $sums -Value $line -Encoding ASCII
+
+Remove-Item -LiteralPath $stageRoot -Recurse -Force
+Write-Host "Packaged $zip"
+Write-Host "SHA256 $hash"
